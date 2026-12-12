@@ -1,0 +1,21 @@
+:root { color-scheme: dark; }
+html, body { width: 100%; height: 100%; margin: 0; overflow: hidden; background: transparent; user-select: none; }
+.pet { box-sizing: border-box; display: grid; grid-template-rows: minmax(0, 1fr) 30px; width: 100%; height: 100%; padding: 6px 10px; }
+.pet-avatar { display: grid; place-items: center; -webkit-app-region: drag; cursor: grab; }
+.pet-avatar > signal-pet { filter: drop-shadow(0 3px 3px #0003); }
+.pet-actions { display: flex; justify-content: center; gap: 4px; opacity: 0; transition: opacity .15s; -webkit-app-region: no-drag; }
+.pet:hover .pet-actions, .pet:focus-within .pet-actions { opacity: 1; }
+.pet-actions button { display: grid; place-items: center; min-width: 24px; padding: 0; border: 1px solid #ffffff40; border-radius: 8px;
+  color: #fff; background: #242525; cursor: pointer; font: 600 17px/1 system-ui, sans-serif; }
+.pet-actions button:hover { background: #414344; }
+.pet-actions button:focus-visible { outline: 2px solid #fff; outline-offset: 1px; }
+@media (prefers-reduced-motion: reduce) { *, *::before, *::after { animation: none !important; transition: none !important; } }
+.pet-avatar { position: relative; color: #202324; }
+#reply {
+  position: absolute; top: 100%; margin-top: 1px; max-width: calc(100% + 12px);
+  font: 12px/1.4 system-ui, sans-serif; color: #fafafa; background: #26272bee; padding: 4px 6px;
+  overflow: hidden; white-space: nowrap; text-overflow: ellipsis; border-radius: 8px; pointer-events: none;
+}
+#reply:empty { display: none; }
+.pet:has(#reply:not(:empty)) .pet-actions:not(:hover,:focus-within) { opacity: 0; }
+.pet:has(.pet-actions:hover,.pet-actions:focus-within) #reply { display: none; }

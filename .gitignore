@@ -1,0 +1,25 @@
+node_modules/
+release/
+*.sqlite*
+*.log
+.env
+.DS_Store
+
+# Local working files and generated output
+/dist/
+/promo/
+/.cache/
+/.tmp/
+/coverage/
+/.codex/
+/docs/agent-settings-plan.md
+/docs/design.md
+/docs/sandbox-network-design.md
+/docs/ui-migration-handoff.md
+*.tmp
+*.bak
+*.tsbuildinfo
+*.pem
+*.pfx
+*.p12
+.env.*

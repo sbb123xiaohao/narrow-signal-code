@@ -1,0 +1,123 @@
+{
+  "name": "narrow-signal-code",
+  "productName": "Narrow Signal",
+  "version": "1.0.2",
+  "nuvoraWorkspaceSchema": 10,
+  "description": "A local-first coding workspace with reviewable edits",
+  "type": "module",
+  "private": true,
+  "license": "SEE LICENSE IN LICENSE",
+  "engines": {
+    "node": ">=24.12.0"
+  },
+  "main": "dist/desktop/main.js",
+  "scripts": {
+    "start": "node dist/server/cli.js --open",
+    "serve": "node dist/server/cli.js",
+    "dev:ui": "vite --config vite.config.ts --host 127.0.0.1",
+    "build": "node scripts/build.mjs",
+    "catalog:refresh": "node scripts/update-model-catalog.mjs",
+    "test": "node --test tests/*.test.mjs",
+    "typecheck": "tsc --noEmit",
+    "desktop": "electron .",
+    "package:desktop": "npm run build && node scripts/package-desktop.mjs",
+    "package:windows": "npm run build && node scripts/package-windows.mjs",
+    "package:desktop:signed": "npm run build && node scripts/package-signed.mjs",
+    "sync": "node dist/sync/main.js",
+    "package:source": "npm run build && node scripts/package.mjs",
+    "release:stage": "node scripts/stage-release.mjs",
+    "test:titlebar": "node tests/titlebar-desktop.mjs",
+    "test:desktop": "node tests/desktop-smoke.mjs",
+    "test:word": "node --test tests/word-layout.mjs",
+    "verify:cache": "node scripts/verify-cache.mjs",
+    "test:ui": "node tests/project-start-browser.mjs && node tests/core-browser.mjs && node tests/layout-motion.mjs && node tests/composer-pet-browser.mjs && node tests/accessibility-browser.mjs && node tests/shortcuts-browser.mjs && node tests/browser.mjs",
+    "test:ui:cores": "node tests/core-browser.mjs",
+    "test:ui:layout": "node tests/layout-motion.mjs"
+  },
+  "devDependencies": {
+    "@jitl/quickjs-singlefile-browser-release-sync": "0.32.0",
+    "@modelcontextprotocol/client": "2.4.0",
+    "@tesseract.js-data/chi_sim": "1.0.0",
+    "@tesseract.js-data/chi_tra": "1.0.0",
+    "@tesseract.js-data/eng": "1.0.0",
+    "@types/node": "^24.0.0",
+    "@types/nodemailer": "8.0.2",
+    "@types/yauzl": "2.10.3",
+    "ajv": "8.20.0",
+    "electron": "44.9.1",
+    "electron-builder": "26.15.7",
+    "esbuild": "0.28.0",
+    "jose": "6.2.18",
+    "lucide-solid": "^1.77.0",
+    "nodemailer": "10.6.1",
+    "pdfjs-dist": "6.5.438",
+    "playwright-core": "1.62.1",
+    "quickjs-emscripten-core": "0.32.0",
+    "saxes": "6.0.0",
+    "solid-js": "^1.9.20",
+    "tar": "7.5.23",
+    "tesseract.js": "7.0.0",
+    "typescript": "~5.9.3",
+    "unpdf": "2.2.1",
+    "vite": "^8.3.8",
+    "vite-plugin-solid": "^2.11.17",
+    "yauzl": "3.3.1"
+  },
+  "build": {
+    "appId": "dev.nuvora.code",
+    "productName": "Narrow Signal",
+    "asarUnpack": [
+      "dist/server/document-worker.mjs",
+      "dist/server/plugin-node-worker.mjs",
+      "dist/native/*.exe",
+      "dist/public/pdf-assets/cmaps/**",
+      "dist/public/pdf-assets/standard_fonts/**"
+    ],
+    "files": [
+      "dist/**/*",
+      "!dist/public/nuvora-source.zip",
+      "LICENSE",
+      "package.json"
+    ],
+    "directories": {
+      "output": "release"
+    },
+    "linux": {
+      "target": "AppImage",
+      "category": "Development",
+      "icon": "static/icon.png"
+    },
+    "mac": {
+      "target": "dmg",
+      "icon": "static/icon.icns",
+      "category": "public.app-category.developer-tools",
+      "identity": null
+    },
+    "win": {
+      "executableName": "Nuvora Code",
+      "target": "dir",
+      "icon": "static/icon.ico"
+    },
+    "electronLanguages": [
+      "zh-CN",
+      "zh-TW",
+      "en-US",
+      "ja",
+      "ko",
+      "de",
+      "fr",
+      "es",
+      "pt-BR",
+      "it",
+      "ru",
+      "nl",
+      "pl",
+      "tr",
+      "vi",
+      "id",
+      "th",
+      "uk"
+    ]
+  },
+  "author": "Narrow Signal contributors"
+}

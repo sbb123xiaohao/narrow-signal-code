@@ -1,0 +1,292 @@
+import { chosenRuntime } from './runtime-components.js';
+import fs from 'node:fs';
+import path from 'node:path';
+import { DatabaseSync, type StatementSync } from 'node:sqlite';
+import { randomUUID } from 'node:crypto';
+import { Problem, nonempty, str } from '../shared/contracts.js';
+import type { ChatMessage, DraftPlan, Edit, Mode, Project, Provider, Session, SessionView, Settings, Skill, Task, TaskRun, UsageTotals } from '../shared/contracts.js';
+import { parseSkill } from './skills.js';
+import { pluginCalls } from './plugins.js';
+import { migrateWorkspace, workspaceSchema, workspaceSchemaVersion } from './workspace-schema.js';
+import { snapshotDatabase } from './workspace-backups.js';
+import { registerHistoryFunctions } from './history.js';
+import { validateSkillDraft } from './skill-draft.js';
+import { effortOptions, validEfforts } from '../shared/reasoning.js';
+import { openAiApi } from '../shared/chatgpt-plan.js';
+import { approvalModes } from '../shared/permissions.js';
+
+// Local input sent to a model alongside a user message. The visible and synced
+// conversation still uses the original message text and attachments.
+export type PromptContext = {
+  mode: Mode; text: string; workspaceIndex?: string; taskList?: string; receiptIds: string[];
+};
+type HistoryMessage = ChatMessage & { promptContext?: PromptContext };
+
+const openCodePreset: Provider = {
+  id:'opencode',name:'OpenCode V2',kind:'opencode',base:'http://127.0.0.1:4096',model:'',
+  env:'NUVORA_OPENCODE_TOKEN',context:32768,inputRate:0,outputRate:0,
+};
+const legacyOpenCodePreset = { ...openCodePreset, model:'@default' };
+
+function clearLegacyPresetModel(provider: Provider): Provider {
+  if (provider.id !== openCodePreset.id ||
+      Object.keys(provider).length !== Object.keys(legacyOpenCodePreset).length ||
+      Object.entries(legacyOpenCodePreset).some(([key, value]) => provider[key as keyof Provider] !== value)) return provider;
+  return { ...provider, model:'' };
+}
+
+export const defaults: Settings = {
+  active:'ollama', trim:false, approval:'manual',
+  providers:[
+    {id:'ollama',name:'Ollama',kind:'compatible',base:'http://127.0.0.1:11434/v1',model:'',env:'',context:32768,inputRate:0,outputRate:0},
+    {id:'llama',name:'llama.cpp',kind:'compatible',base:'http://127.0.0.1:8080/v1',model:'',env:'',context:32768,inputRate:0,outputRate:0},
+    {id:'openai',name:'OpenAI',kind:'compatible',base:'https://api.openai.com/v1',model:'',env:'OPENAI_API_KEY',context:32768,inputRate:0,outputRate:0},
+    {id:'anthropic',name:'Anthropic',kind:'anthropic',base:'https://api.anthropic.com/v1',model:'',env:'ANTHROPIC_API_KEY',context:32768,inputRate:0,outputRate:0},
+    openCodePreset,
+    {id:'custom',name:'Custom API',kind:'compatible',base:'http://127.0.0.1:8000/v1',model:'',env:'NUVORA_API_KEY',context:32768,inputRate:0,outputRate:0}
+  ]
+};
+export function endpoint(value: unknown, allowLocal = true) {
+  let url: URL;
+  try { url = new URL(nonempty(value, 1000)); } catch { throw new Problem(400,'invalid_endpoint'); }
+  const loopback = ['localhost','127.0.0.1','[::1]'].includes(url.hostname);
+  if (url.username || url.password || url.search || url.hash || (url.protocol !== 'https:' && !(allowLocal && loopback && url.protocol === 'http:')))
+    throw new Problem(400,'invalid_endpoint');
+  return url.href.replace(/\/+$/,'');
+}
+function numberIn(value: unknown, min: number, max: number) {
+  if (typeof value !== 'number' || !Number.isFinite(value) || value < min || value > max) throw new Problem(400,'invalid_input');
+  return value;
+}
+export function normalizeProvider(value: Partial<Provider>): Provider {
+  const id = nonempty(value.id,60);
+  if (!/^[a-zA-Z0-9_-]+$/.test(id) || !['compatible','anthropic','opencode','chatgpt'].includes(String(value.kind))) throw new Problem(400,'invalid_input');
+  const env = str(value.env,80).trim();
+  if (env && !/^[A-Z][A-Z0-9_]*(API_KEY|TOKEN)$|^API_KEY$/.test(env)) throw new Problem(400,'invalid_env');
+  const effort = value.effort === undefined ? 'default' : value.effort;
+  const model = value.kind==='chatgpt' ? nonempty(value.model,160) : str(value.model,160).trim();
+  const {supportedEfforts} = value;
+  if (supportedEfforts !== undefined && !validEfforts(supportedEfforts)) throw new Problem(400,'provider_effort');
+  if (!effortOptions({kind:value.kind!, model, supportedEfforts}).includes(effort)) throw new Problem(400,'provider_effort');
+  const reasoning = {effort, ...(supportedEfforts && value.kind!=='opencode' ? {supportedEfforts} : {})};
+  if (value.contextLimit !== undefined && typeof value.contextLimit !== 'boolean') throw new Problem(400,'invalid_input');
+  if (value.promptCache !== undefined && typeof value.promptCache !== 'boolean') throw new Problem(400,'invalid_input');
+  if (value.kind==='chatgpt') {
+    const planAccount=nonempty(value.planAccount,36);
+    if (!/^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/.test(planAccount) || env || endpoint(value.base)!==openAiApi)
+      throw new Problem(400,'invalid_input');
+    return {id,name:nonempty(value.name,80),kind:'chatgpt',base:openAiApi,model,env:'',planAccount,
+      context:Math.floor(numberIn(value.context,1024,2000000)),inputRate:0,outputRate:0,...reasoning,
+      ...(value.contextLimit===undefined?{}:{contextLimit:value.contextLimit})};
+  }
+  return {id,name:nonempty(value.name,80),kind:value.kind!,base:endpoint(value.base),model,env,
+    context:Math.floor(numberIn(value.context,1024,2000000)),inputRate:numberIn(value.inputRate,0,10000),outputRate:numberIn(value.outputRate,0,10000),
+    ...(value.contextLimit===undefined?{}:{contextLimit:value.contextLimit}),
+    ...(value.ratesKnown===true?{ratesKnown:true}:{}),...((value.kind==='anthropic'||value.kind==='compatible')&&value.promptCache?{promptCache:true}:{}),...reasoning};
+}
+export class Store {
+  readonly db:DatabaseSync;
+  private readonly readValue: StatementSync;
+  private readonly writeValue: StatementSync;
+  private constructor(db:DatabaseSync) {
+    this.db = db;
+    this.readValue = db.prepare('SELECT value FROM kv WHERE key=?');
+    this.writeValue = db.prepare('INSERT INTO kv VALUES(?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value');
+  }
+
+  static async open(file: string) {
+    fs.mkdirSync(path.dirname(file),{recursive:true,mode:0o700});
+    const db=new DatabaseSync(file);
+    try {
+      fs.chmodSync(file,0o600);
+      db.exec('PRAGMA busy_timeout=4000; PRAGMA foreign_keys=ON; PRAGMA synchronous=FULL;');
+      const before=workspaceSchema(db);
+      if(before>workspaceSchemaVersion)throw Error('This workspace requires a newer Narrow Signal database schema.');
+      if(before<workspaceSchemaVersion){
+        const existing=db.prepare("SELECT 1 FROM sqlite_schema WHERE type='table' LIMIT 1").get();
+        if(existing) {
+          const name=path.basename(file,'.sqlite')+'-v'+before+'-to-v'+workspaceSchemaVersion+'-'+randomUUID()+'.sqlite';
+          await snapshotDatabase(db,path.join(path.dirname(file),'database-backups','schema',name),before);
+        }
+        migrateWorkspace(db,before);
+      }
+      db.exec('PRAGMA journal_mode=WAL; PRAGMA synchronous=FULL;');
+      registerHistoryFunctions(db);
+      return new Store(db);
+    }catch(error){db.close();throw error;}
+  }
+  recoverInterruptedPluginCalls() {
+    this.db.prepare(`UPDATE plugin_calls SET status='failed',
+      error=CASE WHEN gateway_revision IS NULL THEN 'tool_interrupted'
+        WHEN gateway_target LIKE 'mcp:%' THEN 'mcp_uncertain' ELSE 'openclaw_uncertain' END
+      WHERE status='running'`).run();
+  }
+
+  tx<T>(fn: () => T): T {
+    this.db.exec('BEGIN IMMEDIATE');
+    try { const value = fn(); this.db.exec('COMMIT'); return value; }
+    catch (e) { this.db.exec('ROLLBACK'); throw e; }
+  }
+  kv<T>(key: string, fallback: T): T {
+    const row = this.readValue.get(key);
+    return row ? JSON.parse(String(row.value)) : fallback;
+  }
+  put(key: string, data: unknown) {
+    this.writeValue.run(key,JSON.stringify(data));
+  }
+  settings(): Settings {
+    const settings = this.kv<Settings | undefined>('settings', undefined) ?? structuredClone(defaults);
+    if (!approvalModes.includes(settings.approval)) settings.approval = 'manual';
+    settings.providers = settings.providers.filter(provider => provider.id !== 'openclaw').map(clearLegacyPresetModel);
+    if (!settings.providers.some(provider => provider.id === settings.active)) settings.active = settings.providers[0].id;
+    return settings;
+  }
+  openProject(dir: string): Project {
+    const windows = process.platform === 'win32';
+    let root: string;
+    try {
+      root = windows ? fs.realpathSync.native(dir) : fs.realpathSync(dir);
+      if (!fs.statSync(root).isDirectory()) throw Error();
+    }
+    catch { throw new Problem(400,'project_missing'); }
+    return this.tx(() => {
+      const lookup = this.db.prepare('SELECT * FROM projects WHERE root=?');
+      let project = lookup.get(root) as Project | undefined;
+      if (windows) {
+        const requested = path.resolve(dir);
+        const alias = requested !== root ? lookup.get(requested) as Project | undefined : undefined;
+        // Keep both histories accessible when an older version registered the same folder twice.
+        project = project ? alias ?? project : this.adoptWindowsProject(root, alias);
+      }
+      if (!project) {
+        project = { id: randomUUID(), root, name: path.basename(root) || root };
+        this.db.prepare('INSERT INTO projects(id,root,name) VALUES(?,?,?)').run(project.id, project.root, project.name);
+      }
+      if (!this.db.prepare('SELECT id FROM sessions WHERE project=? AND main=1').get(project.id)) this.session(project.id,'',true);
+      this.put('lastProject',project.root); return project;
+    });
+  }
+  private adoptWindowsProject(root: string, alias: Project | undefined) {
+    const legacy = alias ?? (this.db.prepare('SELECT * FROM projects ORDER BY rowid DESC').all() as unknown as Project[])
+      .find(project => {
+        try { return fs.realpathSync.native(project.root) === root; }
+        catch { return false; }
+      });
+    if (!legacy) return;
+    const name = legacy.name === (path.basename(legacy.root) || legacy.root) ? path.basename(root) || root : legacy.name;
+    this.db.prepare('UPDATE projects SET root=?,name=? WHERE id=?').run(root, name, legacy.id);
+    return { ...legacy, root, name };
+  }
+  project(id: string): Project {
+    const row = this.db.prepare('SELECT * FROM projects WHERE id=?').get(id);
+    if (!row) throw new Problem(404,'project_missing');
+    return row as unknown as Project;
+  }
+  session(project: string, title: string, main = false): string {
+    const id=randomUUID();
+    this.db.prepare('INSERT INTO sessions(id,project,title,main,updated) VALUES(?,?,?,?,?)').run(id,project,title,Number(main),Date.now());
+    return id;
+  }
+  companionId(project:string) {
+    return this.kv<string>('companion:'+project,'');
+  }
+  companionSession(project:string,title:string) {
+    return this.tx(()=>{
+      const saved=this.companionId(project);
+      if(saved&&this.db.prepare('SELECT id FROM sessions WHERE project=? AND id=?').get(project,saved))return saved;
+      const id=this.session(project,title);
+      this.put('companion:'+project,id);
+      return id;
+    });
+  }
+  sessions(project: string): Session[] {
+    const ordering = chosenRuntime(this, project, 'session')?.component.order === 'title'
+      ? 'title COLLATE NOCASE,updated DESC,rowid DESC' : 'updated DESC,rowid DESC';
+    return this.db.prepare('SELECT * FROM sessions WHERE project=? ORDER BY main DESC,pinned DESC,' + ordering).all(project) as unknown as Session[];
+  }
+  getSession(project: string, id: string): Session {
+    const row=this.db.prepare('SELECT * FROM sessions WHERE project=? AND id=?').get(project,id);
+    if (!row) throw new Problem(404,'session_missing');
+    return row as unknown as Session;
+  }
+  history(session: string, includePayloads = true, includePromptContext = false): HistoryMessage[] {
+    const readImage = includePayloads ? this.db.prepare('SELECT payload FROM message_image_payloads WHERE message=? AND part=?') : undefined;
+    return this.db.prepare(`SELECT m.* FROM messages m
+      LEFT JOIN live_links l ON l.session=m.session
+      LEFT JOIN live_positions p ON p.session=m.session AND p.origin=coalesce(nullif(m.origin,''),m.id)
+      WHERE m.session=? ORDER BY CASE WHEN p.thread=l.thread THEN 0 WHEN p.seq IS NOT NULL THEN 1 ELSE 2 END,p.seq,m.rowid`)
+      .all(session).map(({context_usage,cache_read,cache_write,prompt_context,...row})=>({...row,parts:(JSON.parse(String(row.parts)) as ChatMessage['parts']).map((part, index) => {
+          if (!includePayloads) return {...part, data:''};
+          if (part.type !== 'image' || part.data) return part;
+          const payload = readImage?.get(String(row.id), index)?.payload;
+          return payload instanceof Uint8Array ? {...part, data:Buffer.from(payload).toString('base64')} : part;
+        }),
+        ...(typeof context_usage==='string'?{contextUsage:JSON.parse(context_usage)}:{}),
+        ...(includePromptContext && typeof prompt_context==='string'?{promptContext:JSON.parse(prompt_context)}:{}),
+        ...(typeof cache_read==='number'?{cache:{read:cache_read,write:Number(cache_write)}}:{})})) as unknown as HistoryMessage[];
+  }
+  view(project: string, id: string): SessionView {
+    const session=this.getSession(project,id);
+    return {session,messages:this.history(id,false),
+      tasks:this.tasks(id),
+      edits:this.db.prepare('SELECT * FROM edits WHERE session=? ORDER BY rowid').all(id) as unknown as Edit[],
+      plans:this.db.prepare('SELECT id,tasks,status FROM plans WHERE session=? ORDER BY rowid').all(id).map(r=>({...r,tasks:JSON.parse(String(r.tasks))})) as unknown as DraftPlan[],
+      pluginCalls:pluginCalls(this,id),
+      taskRuns:this.db.prepare(`SELECT r.*,
+        (SELECT count(*) FROM edits e WHERE e.message=r.id AND e.status='pending')+
+        (SELECT count(*) FROM plugin_calls c WHERE c.message=r.id AND c.status IN ('pending','running')) AS pending
+        FROM task_runs r JOIN messages m ON m.id=r.id WHERE m.session=? ORDER BY m.rowid`).all(id) as unknown as TaskRun[]};
+  }
+  message(m: ChatMessage, promptContext?: PromptContext) {
+    const hasImages = m.parts.some(part => part.type === 'image' && part.data);
+    const project = hasImages ? this.db.prepare('SELECT project FROM sessions WHERE id=?').get(m.session)?.project : undefined;
+    const binary = typeof project === 'string' && chosenRuntime(this, project, 'storage')?.component.images === 'binary';
+    const images: [number, Buffer][] = [];
+    const parts = binary ? m.parts.map((part, index) => {
+      if (part.type !== 'image' || !part.data) return part;
+      images.push([index, Buffer.from(part.data, 'base64')]);
+      return {...part, data:''};
+    }) : m.parts;
+    const write = () => {
+      this.db.prepare('INSERT INTO messages(id,session,role,text,parts,created,input,output,cost,origin,model,duration,context_usage,cache_read,cache_write,prompt_context) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)')
+        .run(m.id,m.session,m.role,m.text,JSON.stringify(parts),m.created,m.input,m.output,m.cost,m.origin??m.id,m.model??null,m.duration??null,
+          m.contextUsage ? JSON.stringify(m.contextUsage) : null,m.cache?.read??null,m.cache?.write??null,
+          promptContext ? JSON.stringify(promptContext) : null);
+      if (images.length) {
+        const insert = this.db.prepare('INSERT INTO message_image_payloads VALUES(?,?,?)');
+        for (const [index, payload] of images) insert.run(m.id, index, payload);
+      }
+      this.db.prepare('UPDATE sessions SET updated=? WHERE id=?').run(m.created,m.session);
+    };
+    if (images.length && !this.db.isTransaction) this.tx(write);
+    else write();
+  }
+  skills(project: string): Skill[] {
+    return this.db.prepare('SELECT id,name,body,source FROM skills WHERE project=? ORDER BY name').all(project) as unknown as Skill[];
+  }
+  importSkill(project: string, name: string, data: string) {
+    const s=parseSkill(data,'import/'+name);
+    const id=project+'-'+s.id;
+    this.db.prepare('INSERT INTO skills VALUES(?,?,?,?,?) ON CONFLICT(project,source) DO UPDATE SET name=excluded.name,body=excluded.body').run(id,project,s.name,s.body,s.source);
+    return id;
+  }
+  saveSkillDraft(project:string,name:unknown,body:unknown) {
+    const draft=validateSkillDraft(name,body), id=randomUUID();
+    this.db.prepare('INSERT INTO skills VALUES(?,?,?,?,?)').run(id,project,draft.name,draft.body,'generated/'+id+'/SKILL.md');
+    return id;
+  }
+  tasks(session: string): Task[] {
+    return this.db.prepare('SELECT * FROM tasks WHERE session=? ORDER BY position,rowid').all(session) as unknown as Task[];
+  }
+  addTask(session: string, text: string, done = false) {
+    this.db.prepare('INSERT INTO tasks(id,session,text,done,position) VALUES(?,?,?,?,(SELECT coalesce(max(position),0)+1 FROM tasks WHERE session=?))')
+      .run(randomUUID(),session,nonempty(text,400),Number(done),session);
+  }
+  usage(project?: string): UsageTotals {
+    const projectFilter=project?'JOIN sessions s ON s.id=m.session WHERE s.project=?':'';
+    return this.db.prepare(`SELECT coalesce(sum(input),0) AS input,coalesce(sum(output),0) AS output,coalesce(sum(cost),0) AS cost,
+      count(CASE WHEN role='assistant' THEN 1 END) AS turns, count(input) AS measured, count(output) AS outputMeasured, count(cost) AS priced
+      FROM (SELECT m.role,max(m.input) AS input,max(m.output) AS output,max(m.cost) AS cost FROM messages m ${projectFilter}
+        GROUP BY coalesce(m.origin,m.id))`).get(...(project?[project]:[])) as unknown as UsageTotals;
+  }
+}

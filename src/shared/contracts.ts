@@ -1,0 +1,226 @@
+import type { InstalledPlugin, PluginCall } from './plugins.js';
+import type { Repeat } from './schedules.js';
+import type { ApprovalMode, IsolationBackendStatus, SandboxMode } from './permissions.js';
+import type { DesktopShortcutProfile } from './shortcuts.js';
+
+export type Mode = 'chat' | 'plan' | 'build';
+export type Core = 'daily' | 'work';
+export interface LoginStartupStatus {
+  supported: boolean;
+  enabled: boolean;
+  needsUpdate?: boolean;
+}
+export type Kind = 'compatible' | 'anthropic' | 'opencode' | 'chatgpt';
+export const reasoningEfforts = ['default', 'none', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max'] as const;
+export type ReasoningEffort = typeof reasoningEfforts[number];
+export type ReasoningLevel = Exclude<ReasoningEffort, 'default'>;
+export interface Provider {
+  id: string; name: string; kind: Kind; base: string; model: string;
+  env: string; context: number; inputRate: number; outputRate: number;
+  contextLimit?: boolean;
+  ratesKnown?: boolean;
+  effort?: ReasoningEffort;
+  supportedEfforts?: ReasoningLevel[];
+  promptCache?: boolean;
+  planAccount?: string;
+}
+export interface CacheUsage { read:number; write:number }
+export interface TokenUsage {
+  input: number | null;
+  output: number | null;
+  cache?: CacheUsage;
+}
+export interface ContextUsage {
+  estimatedInput: number;
+  omittedTurns: number;
+  omittedMessages: number;
+}
+export interface ContextBudget extends ContextUsage {
+  model: string;
+  window: number;
+  inputLimit: number;
+  localLimit: boolean;
+  blocker: 'current' | 'history' | null;
+  hasText: boolean;
+  parts: {
+    instructions: number;
+    draft: number;
+    attachments: number;
+    files: number;
+    history: number;
+    retainedHistory: number;
+  };
+}
+export interface UsageTotals {
+  input: number;
+  output: number;
+  cost: number;
+  turns: number;
+  measured: number;
+  outputMeasured: number;
+  priced: number;
+  cache?: CacheUsage & { input:number; turns:number };
+}
+export type UsageScope = 'session' | 'project' | 'core';
+export interface UsageReport {
+  scope: UsageScope;
+  from: number;
+  to: number;
+  timezone: string;
+  totals: UsageTotals;
+  days: { day: string; totals: UsageTotals }[];
+  models: { model: string | null; totals: UsageTotals }[];
+}
+export interface WslDistribution {
+  name: string;
+  isDefault: boolean;
+  state: string;
+  version: number;
+}
+export interface CloudConnection {
+  id: string;
+  name: string;
+  endpoint: string;
+  kind?: 'api' | 'ssh' | 'sync' | 'custom';
+  note?: string;
+}
+export interface ConnectionsSnapshot {
+  platform: string;
+  wslDistro: string;
+  wslDistros: WslDistribution[];
+  cloudConnections: CloudConnection[];
+  activeCloudId: string;
+}
+export interface Settings {
+  active: string; providers: Provider[]; trim: boolean; approval: ApprovalMode;
+  sandboxMode?: SandboxMode;
+  wslDistro?: string;
+  cloudConnections?: CloudConnection[];
+  activeCloudId?: string;
+}
+export interface Project { id: string; root: string; name: string }
+export interface Session {
+  id: string; project: string; title: string; main: number; updated: number;
+  task_current: string | null; task_auto: number; pinned: number;
+}
+export interface HistoryMatch {
+  session: string; title: string; main: number; message: string | null; snippet: string; time: number;
+  attachment?: string;
+}
+export interface FileEntry { path: string; bytes: number }
+export interface DocumentPart { name: string; type: 'text' | 'image'; data: string; mime?: string }
+export interface ChatMessage {
+  id: string; origin?: string; session: string; role: 'user' | 'assistant'; text: string;
+  parts: DocumentPart[]; created: number; input: number | null; output: number | null; cost: number | null;
+  model?: string | null; duration?: number | null;
+  contextUsage?: ContextUsage;
+  cache?: CacheUsage;
+}
+export interface Task { id: string; session: string; text: string; done: number; position: number; revision: number }
+export interface TaskRun {
+  id: string; task: string | null; text: string; status: 'review' | 'accepted' | 'superseded';
+  blocked: number; pending: number;
+}
+export interface Edit {
+  id: string; session: string; path: string; before: string | null; after: string | null;
+  status: 'pending' | 'applied' | 'rejected' | 'undone'; message?: string | null;
+  before_mode?: number | null; after_mode?: number | null;
+  tool_call?: string | null;
+}
+export function editReviewKey(edit: Pick<Edit, 'id' | 'message' | 'tool_call'>) {
+  if (edit.tool_call) return 'tool:' + edit.tool_call;
+  if (edit.message) return 'message:' + edit.message;
+  return 'edit:' + edit.id;
+}
+export const modelEditLimit = 12;
+export const commandEditLimit = 40;
+export const callsPerReplyLimit = 4;
+export const reviewEditLimit = modelEditLimit + callsPerReplyLimit * commandEditLimit;
+export interface MergeConflict {
+  line: number;
+  base: string;
+  disk: string;
+  proposal: string;
+}
+export interface MergePreview {
+  path: string;
+  disk: string;
+  revision: string;
+  segments: (string | MergeConflict)[];
+}
+export interface SkillSummary {
+  id: string; name: string; source: string; description?: string; modes?: Mode[];
+}
+export interface Skill extends SkillSummary { body: string }
+export const skillSelectionLimit = 6;
+export function skillFitsMode(skill: SkillSummary, mode: Mode) {
+  return !skill.modes || skill.modes.includes(mode);
+}
+export interface DraftPlan { id: string; tasks: string[]; status: 'pending' | 'accepted' | 'rejected' }
+export interface SessionView {
+  session: Session; messages: ChatMessage[]; tasks: Task[]; edits: Edit[]; plans: DraftPlan[]; pluginCalls: PluginCall[];
+  taskRuns: TaskRun[];
+}
+export interface Overview {
+  files: FileEntry[]; truncated: boolean; skills: SkillSummary[]; branch: string; plugins: InstalledPlugin[];
+  themePlugin: string;
+  runtimePlugins?: import('./runtime-components.js').RuntimeBindings;
+  componentPlugins?: Partial<Record<import('./component-customization.js').ComponentName, string>>;
+}
+export type UIProvider = Provider & { hasKey?: boolean; rememberedKey?: boolean; planLabel?: string };
+export interface WorkspaceBoot {
+  core: Core;
+  project: Project | null;
+  projects: Project[];
+  sessions: Session[];
+  settings: Omit<Settings, 'providers'> & { providers: UIProvider[] };
+  usage: UsageTotals;
+  coreUsage?: UsageTotals;
+  version: string;
+  nativePicker: boolean;
+  nativeTerminal?: boolean;
+  webSearchAvailable?: boolean;
+  connections?: ConnectionsSnapshot;
+  restrictedCommands?: IsolationBackendStatus;
+  desktopShortcuts?: DesktopShortcutProfile;
+  modelKeyStorage: boolean;
+  syncRevision: number;
+  editRecovery?: string[];
+}
+export interface WorkspaceSnapshot {
+  boot: WorkspaceBoot;
+  view?: SessionView;
+  overview?: Overview;
+}
+export interface ScheduledMessage {
+  id: string;
+  session: string;
+  sessionTitle: string;
+  text: string;
+  due: number;
+  repeat: Repeat;
+  timezone: string;
+  queued: boolean;
+  providerName: string;
+  model: string;
+  status: 'pending' | 'running' | 'done' | 'failed' | 'paused';
+  error: string | null;
+  message: string | null;
+  resultSession: string | null;
+}
+export class Problem extends Error {
+  status: number; code: string;
+  constructor(status: number, code: string, detail = '') {
+    super(detail || code); this.status = status; this.code = code;
+  }
+}
+export const uid = () => crypto.randomUUID();
+export function str(value: unknown, max: number, field = 'invalid_input'): string {
+  if (typeof value !== 'string' || value.length > max) throw new Problem(400, field);
+  return value;
+}
+export function nonempty(value: unknown, max: number, field = 'invalid_input'): string {
+  const text = str(value, max, field).trim();
+  if (!text) throw new Problem(400, field);
+  return text;
+}

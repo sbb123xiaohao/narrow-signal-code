@@ -1,0 +1,61 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="theme-color" content="#f3f4ee">
+<title>Narrow Signal · 移动会话</title>
+<link rel="icon" href="/mobile/icon.png">
+<link rel="manifest" href="/mobile/manifest.webmanifest">
+<link rel="stylesheet" href="/mobile/style.css">
+<link rel="stylesheet" href="/select-menu.css">
+<script src="/mobile/app.js" defer></script>
+</head>
+<body>
+<header class="mast">
+  <img src="/mobile/icon.png" alt="" width="32" height="32">
+  <strong>Narrow Signal</strong>
+  <button id="logout" type="button" hidden>退出</button>
+</header>
+<main>
+  <h1 id="heading">移动会话</h1>
+  <p id="status" role="status" aria-live="polite"></p>
+  <form id="login" class="card">
+    <label>邮箱 <input name="email" type="email" autocomplete="username" required></label>
+    <label>密码 <input name="password" type="password" autocomplete="current-password" required></label>
+    <label>动态验证码（已启用时填写） <input name="code" inputmode="numeric" maxlength="6" autocomplete="one-time-code"></label>
+    <button class="primary">登录</button>
+  </form>
+  <form id="challenge" class="card" hidden>
+    <label>邮件验证码 <input name="emailCode" inputmode="numeric" maxlength="8" autocomplete="one-time-code" required></label>
+    <div class="row"><button class="primary">确认</button><button id="back-login" type="button">返回</button></div>
+  </form>
+  <section id="workspace" hidden aria-label="已同步会话">
+    <div class="row toolbar">
+      <div class="switch" role="group" aria-label="选择核心">
+        <button type="button" data-core="daily" aria-pressed="true">日常</button>
+        <button type="button" data-core="work" aria-pressed="false">工作</button>
+      </div>
+      <button type="button" id="reload">刷新</button>
+    </div>
+    <div class="card thread-card">
+      <label>会话 <select id="threads" aria-label="会话"></select></label>
+      <form id="create" class="row"><input name="title" aria-label="新会话名称" maxlength="120" placeholder="新会话名称" required><button>新建</button></form>
+    </div>
+    <section id="conversation" class="card" hidden aria-label="当前会话">
+      <p id="history-note"></p>
+      <ol id="messages" aria-label="消息"></ol>
+      <form id="compose">
+        <label>消息 <textarea name="text" maxlength="12000" rows="3" required placeholder="输入消息"></textarea></label>
+        <button class="primary">发送</button>
+      </form>
+    </section>
+    <details id="billing" class="card" hidden>
+      <summary>订阅与账单</summary>
+      <form id="checkout" class="row" hidden><select name="plan" aria-label="选择订阅方案"></select><button>查看价格并订阅</button></form>
+      <button id="portal" type="button" hidden>管理续费与发票</button>
+    </details>
+  </section>
+</main>
+</body>
+</html>

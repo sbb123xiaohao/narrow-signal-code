@@ -1,0 +1,54 @@
+.topbar[data-platform] {
+  height:var(--bar-height); background:var(--bar-bg); color:var(--bar-ink);
+  padding-right:132px; gap:var(--space-2); app-region:drag; user-select:none;
+}
+.topbar[data-platform="win32"] { padding-right:calc(var(--space-2) + 100vw - env(titlebar-area-width, calc(100vw - 138px)) - env(titlebar-area-x, 0px)); }
+.topbar[data-platform="win32"][data-fullscreen="true"] {padding-right:var(--space-3)}
+.app-frame:has(.topbar[data-platform]) .side-brand {app-region:drag;user-select:none}
+.app-frame :is(.topbar,.side-brand) :is(button,a,select,input), .window-buttons {app-region:no-drag}
+.topbar[data-platform] .topbar-actions {margin-left:auto;flex:none}
+.topbar[data-platform] .topbar-start, .topbar[data-platform] .breadcrumb {overflow:hidden}
+.topbar[data-platform] :is(.top-action,.icon-button) {color:var(--bar-ink);border-radius:var(--bar-radius)}
+.bar-fullscreen,.window-buttons button,.extension-slot button {display:inline-flex;align-items:center;justify-content:center;background:transparent;color:var(--bar-ink);border-radius:var(--bar-radius)}
+.bar-fullscreen {width:30px;height:32px;flex:none}
+.window-buttons {position:fixed;inset:0 0 auto auto;margin:0;padding:0 var(--space-1);border:0;height:var(--bar-height);background:var(--bar-bg);color:var(--bar-ink)}
+.window-buttons:popover-open {display:flex;align-items:center}
+.window-buttons button {width:38px;height:calc(var(--bar-height) - 10px)}
+:is(.window-buttons button,.bar-fullscreen,.extension-slot button):hover {background:color-mix(in srgb,var(--bar-ink) 14%, transparent)}
+.window-buttons .window-close:hover {background:var(--error);color:var(--error-ink)}
+.extension-slot {display:flex;align-items:center;min-width:0;overflow:auto;scrollbar-width:none;max-width:23%;gap:var(--space-1)}
+.extension-slot > * {display:inline-flex;align-items:center;gap:var(--space-1);white-space:nowrap;padding:var(--space-1) calc(var(--space-2) * 6 / 8);font-size:var(--text-sm)}
+.slot-center {margin-inline:auto}
+[data-layout="center-start"] .slot-center {order:-1;margin:0}
+:root:has(dialog[open]) .app-frame :is(.side-brand,.topbar) {app-region:no-drag}
+@media(max-width:1100px){.topbar[data-platform] .command-button :is(span,kbd){display:none}.topbar[data-platform] .extension-slot{max-width:12%}}
+.topbar[data-layout="extensions"] :is(.breadcrumb,.command-button) {display:none}
+.topbar[data-layout="extensions"] .bar-fullscreen {margin-left:auto}
+.brand-mark {background:transparent;object-fit:contain}
+.topbar[data-platform] .breadcrumb :is(strong,span) {color:inherit}
+.topbar[data-platform] .breadcrumb {color:var(--bar-ink)}
+
+/* Keep navigation and window controls reachable as extensions compete for space. */
+.extension-slot { app-region: no-drag; padding-block: calc(var(--space-1) * 2 / 4); }
+.extension-slot > * { max-width: 100%; min-width: 0; flex: none; }
+.extension-slot svg { flex: none; }
+.extension-slot > * > span { overflow: hidden; text-overflow: ellipsis; }
+@media (max-width: 780px) {
+  .topbar[data-platform] .topbar-start { min-width: 32px; overflow: visible; }
+}
+@media (max-width: 520px) {
+  .topbar[data-platform] { gap: var(--space-1); padding-left: var(--space-2); }
+  .topbar[data-platform] .breadcrumb { display: none; }
+}
+
+/* Keep modal headers below native and client window controls. */
+:root:has(.topbar[data-platform]) .feature-dialog {
+  inset-block-start: var(--desktop-titlebar-height);
+  max-block-size: calc(100dvh - var(--desktop-titlebar-height) - 8px);
+}
+:root:has(.topbar[data-platform]) .command-palette {
+  --palette-top: max(var(--desktop-titlebar-height), min(13dvh, 96px));
+  inset-block-start: var(--palette-top);
+  max-block-size: min(342px, calc(100dvh - var(--palette-top) - 12px));
+}
+.extension-slot .titlebar-widget { display:block; border:0; padding:0; app-region:no-drag; }

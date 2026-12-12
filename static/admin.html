@@ -1,0 +1,54 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Narrow Signal Sync · 管理</title>
+<style>
+:root{color-scheme:light;--a-canvas:#fafafb;--a-surface:#ffffff;--a-ink:#14171c;--a-muted:#4d535c;--a-line:#dcdfe4;--a-line-strong:#c6cad2;--a-accent:#3c6786;--a-accent-strong:#2f5570;--a-radius-xs:4px;--a-radius-md:8px;--a-text-sm:12px;--a-text-md:13px;--a-text-lg:14px;--a-text-xl:16px;--a-text-2xl:20px}
+body{font:var(--a-text-xl) system-ui;background:var(--a-canvas);color:var(--a-ink);max-width:920px;margin:6vh auto;padding:24px}
+header{letter-spacing:.14em;font:600 var(--a-text-xl) monospace;border-bottom:1px solid var(--a-line-strong);padding-bottom:16px}h1{font-size:var(--a-text-2xl)}
+h2{font-size:var(--a-text-xl);margin-top:0}section{margin-top:20px;padding:18px;background:var(--a-surface);border:1px solid var(--a-line);border-radius:var(--a-radius-md)}
+form,.row{display:flex;flex-wrap:wrap;gap:10px;align-items:end;margin:10px 0}label{display:grid;gap:4px;font-size:var(--a-text-lg)}
+input,button,select{padding:9px;font:inherit;border:1px solid var(--a-line-strong);border-radius:var(--a-radius-xs);max-width:100%;background:var(--a-surface);color:inherit}
+input[type=checkbox]{justify-self:start}button{background:var(--a-accent);color:#ffffff;cursor:pointer}button:hover{background:var(--a-accent-strong)}button:disabled{opacity:.5;cursor:wait}
+dl{display:grid;grid-template-columns:1fr auto;gap:8px}dd{font:var(--a-text-xl) monospace;margin:0}.scroll{overflow:auto}
+table{width:100%;border-collapse:collapse;font-size:var(--a-text-lg)}td,th{text-align:left;padding:8px;border-bottom:1px solid var(--a-line);overflow-wrap:anywhere}
+[role=status]{min-height:1.4em}p{margin:.6em 0}details>summary{cursor:pointer}output{font-weight:600}
+</style>
+<link rel="stylesheet" href="/select-menu.css">
+<script src="/admin.js" defer></script>
+</head>
+<body>
+<header>NUVORA / SYNC</header>
+<h1>同步服务管理</h1>
+<form id="auth"><label>管理令牌<input name="token" type="password" required autocomplete="off"></label><button>查看统计</button></form>
+<p id="status" role="status" aria-live="polite"></p>
+<main id="console" hidden>
+<section><h2>服务概览</h2><dl id="stats"></dl><p id="totals"></p><button type="button" id="logout">退出管理</button></section>
+<section id="channels" hidden><h2>渠道回复</h2><p id="channel-enabled"></p>
+<div class="scroll"><table><thead><tr><th>渠道</th><th>状态</th><th>原因</th><th>数量</th></tr></thead><tbody id="channel-totals"></tbody></table></div>
+<button type="button" id="channel-refresh">刷新回复状态</button></section>
+<section id="updates" hidden><h2>同步服务升级</h2><p id="release-status"></p><div class="row">
+<button type="button" id="release-check">检查更新</button><button type="button" id="release-download" hidden>下载并校验</button>
+<button type="button" id="release-restart" hidden>应用升级</button><button type="button" id="release-rollback" hidden>回滚版本</button>
+</div></section>
+<section><h2>订阅方案</h2><div class="scroll"><table><thead><tr><th>方案</th><th>参考价格</th><th>备份上限</th><th>状态</th><th>操作</th></tr></thead><tbody id="plans"></tbody></table></div>
+<form id="plan"><label>唯一标识<input name="id" required pattern="[a-z][a-z0-9_\-]*" maxlength="40" size="14"></label>
+<label>名称<input name="name" required maxlength="80" size="18"></label><label>价格（最小货币单位）<input name="price" type="number" required min="0" max="100000000" value="0"></label>
+<label>币种<input name="currency" required maxlength="3" size="5" value="CNY"></label><label>备份数<input name="backupLimit" type="number" required min="0" max="1000" value="100"></label>
+<label>接受新分配<input name="active" type="checkbox" checked></label><button>保存方案</button><button type="reset">新建方案</button></form></section>
+<section><h2>账号与订阅</h2><form id="search"><label>搜索邮箱<input name="search" type="search" maxlength="120"></label><button>搜索</button></form>
+<div class="scroll"><table><thead><tr><th>账号</th><th>订阅</th><th>备份数</th><th>操作</th></tr></thead><tbody id="users"></tbody></table></div>
+<div class="row"><button id="previous" type="button" hidden>上一页</button><button id="next" type="button" hidden>下一页</button></div>
+<div id="membership" hidden><h3 id="member"></h3><p id="entitlement"></p>
+<form id="assign"><label>方案<select name="plan" required></select></label><label>到期时间（本地时区）<input name="expires" type="datetime-local" required></label><button>保存订阅</button></form>
+<button type="button" id="revoke">撤销订阅</button>
+<h3>收款、退款与变更记录</h3><p>登记已在外部确认的交易，使用原始交易或退款编号。</p>
+<form id="record"><label>类型<select name="kind"><option value="payment">收款</option><option value="refund">退款</option></select></label>
+<label>交易编号<input name="reference" required maxlength="120" size="16"></label><label>金额（最小货币单位）<input name="amount" type="number" required min="1" max="1000000000"></label>
+<label>币种<input name="currency" required maxlength="3" size="5" value="CNY"></label><label>备注<input name="note" maxlength="300" size="20"></label><button>登记记录</button></form>
+<div class="scroll"><table><thead><tr><th>时间</th><th>类型</th><th>交易编号</th><th>金额</th><th>备注</th></tr></thead><tbody id="ledger"></tbody></table></div>
+<button type="button" id="more" hidden>较早的记录</button></div></section>
+</main>
+</body>
+</html>

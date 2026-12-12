@@ -1,0 +1,25 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self'; style-src 'self'; img-src blob:; base-uri 'none'; form-action 'none'">
+  <title>Narrow Signal</title>
+  <link rel="stylesheet" href="./avatar.css">
+  <link rel="stylesheet" href="./pet.css">
+  <script src="./pet.js" defer></script>
+</head>
+<body>
+  <main id="pet" class="pet" aria-label="Narrow Signal">
+    <div id="avatar" class="pet-avatar">
+      <signal-pet interactive></signal-pet>
+      <span id="reply" role="status"></span>
+    </div>
+    <div class="pet-actions">
+      <button id="chat" type="button"><span aria-hidden="true">···</span></button>
+      <button id="hide" type="button"><span aria-hidden="true">×</span></button>
+      <button id="quit" type="button"><span aria-hidden="true">⏻</span></button>
+    </div>
+  </main>
+</body>
+</html>

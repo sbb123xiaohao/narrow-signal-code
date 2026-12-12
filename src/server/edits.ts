@@ -1,0 +1,163 @@
+import { Problem, nonempty, reviewEditLimit } from '../shared/contracts.js';
+import type { Edit } from '../shared/contracts.js';
+import { readSource, renameName } from './files.js';
+import { ensureEditRecovery, prepareEditBatch, recoverEditBatches, writeEditBatch } from './edit-batches.js';
+import { previewMerge, resolveMerge } from './file-merge.js';
+import type { Store } from './store.js';
+
+const transitions = {
+  apply: { from: 'pending', to: 'applied' },
+  reject: { from: 'pending', to: 'rejected' },
+  undo: { from: 'applied', to: 'undone' },
+} as const;
+
+function selectedEdits(store: Store, session: string, id: string, ids?: Set<string>) {
+  let message = id;
+  if (!ids) {
+    const edit = store.db.prepare('SELECT * FROM edits WHERE id=? AND session=?').get(id, session) as Edit | undefined;
+    if (!edit) throw new Problem(404, 'missing');
+    if (!edit.message || (edit.before !== null && edit.after !== null)) return { selected: [edit], exact: new Set<string>() };
+    message = edit.message;
+    ids = new Set([id]);
+  }
+  const rows = store.db.prepare('SELECT * FROM edits WHERE session=? AND message=? ORDER BY rowid')
+    .all(session, message) as unknown as Edit[];
+  const selected = rows.filter(row => ids!.has(row.id));
+  if (selected.length !== ids.size) throw new Problem(404, 'missing');
+  const exact = new Set<string>();
+  for (const group of caseRenames(rows)) {
+    if (!group.some(edit => ids!.has(edit.id))) continue;
+    for (const edit of group) {
+      exact.add(edit.path);
+      if (!ids.has(edit.id)) selected.push(edit);
+    }
+  }
+  return { selected, exact };
+}
+
+type ReviewedFile = Pick<Edit, 'path' | 'before' | 'after' | 'tool_call'>;
+
+function isCaseRename(left: ReviewedFile, right: ReviewedFile) {
+  if (left.path === right.path) return false;
+  const added = left.before === null ? left : right;
+  const removed = added === left ? right : left;
+  return added.before === null && added.after !== null && removed.before !== null && removed.after === null;
+}
+
+function caseRenames<T extends ReviewedFile>(rows: T[]) {
+  const names = new Map<string, T[]>();
+  for (const row of rows) {
+    const key = (row.tool_call ?? '') + '\0' + renameName(row.path);
+    const others = names.get(key) ?? [];
+    others.push(row);
+    names.set(key, others);
+  }
+  const renames: T[][] = [];
+  for (const group of names.values()) {
+    if (group.length === 2) {
+      if (isCaseRename(group[0], group[1])) renames.push(group);
+      continue;
+    }
+    // Older releases inserted a case change as a new path followed by removal
+    // of the old spelling. Use that order for replies with successive renames.
+    if (group[0].tool_call) continue;
+    for (let index = 0; index + 1 < group.length; index++) {
+      const added = group[index], removed = group[index + 1];
+      if (added.before !== null || !isCaseRename(added, removed)) continue;
+      renames.push([added, removed]);
+      index++;
+    }
+  }
+  return renames;
+}
+
+function checkDistinctPaths(edits: Edit[], exact: Set<string>) {
+  // Keep a batch unambiguous on case-insensitive and Unicode-normalizing volumes.
+  const canonical = (file: string) => file.normalize('NFC').toLowerCase();
+  const paths = new Map<string, string>();
+  for (const edit of edits) {
+    const key = canonical(edit.path), prior = paths.get(key);
+    if (prior && (prior === edit.path || !exact.has(edit.path) || !exact.has(prior) || renameName(prior) !== renameName(edit.path)))
+      throw new Problem(409, 'edit_overlap', edit.path);
+    paths.set(key, edit.path);
+  }
+  for (const edit of edits) {
+    const parts = canonical(edit.path).split('/');
+    while (parts.length > 1) {
+      parts.pop();
+      if (paths.has(parts.join('/'))) throw new Problem(409, 'edit_overlap', edit.path);
+    }
+  }
+}
+
+export function previewEditMerge(store: Store, root: string, session: string, id: unknown) {
+  const { selected: [edit] } = selectedEdits(store, session, nonempty(id, 80));
+  return previewMerge(root, edit);
+}
+
+function checkRejection(root:string,edit:ReviewedFile,exactName=false) {
+  // A pre-journal version or an external editor may already have written this proposal.
+  if(edit.before!==edit.after&&readSource(root,edit.path,true,exactName)===edit.after)
+    throw new Problem(409,'edit_already_on_disk',edit.path);
+}
+
+export function checkTaskEditRejection(root: string, edits: ReviewedFile[]) {
+  const exact = new Set(caseRenames(edits).flatMap(pair => pair.map(edit => edit.path)));
+  for (const edit of edits) checkRejection(root, edit, exact.has(edit.path));
+}
+
+export function reviewEdits(store: Store, root: string, session: string, body: Record<string, unknown>, batch: boolean) {
+  const id = nonempty(body.id, 80);
+  const action = nonempty(body.action, 12);
+  const merging = action === 'merge' && !batch;
+  const decision = merging ? 'apply' : action;
+  if (decision !== 'apply' && decision !== 'reject' && decision !== 'undo') throw new Problem(400, 'invalid_input');
+  let ids: Set<string> | undefined;
+  if (batch) {
+    if (!Array.isArray(body.edits) || !body.edits.length || body.edits.length > reviewEditLimit) throw new Problem(400, 'invalid_input');
+    ids = new Set(body.edits.map(value => nonempty(value, 80)));
+    if (ids.size !== body.edits.length) throw new Problem(400, 'invalid_input');
+  }
+  const row=store.db.prepare('SELECT s.project FROM sessions s JOIN projects p ON p.id=s.project WHERE s.id=? AND p.root=?').get(session,root);
+  if(!row)throw new Problem(404,'missing');
+  const project=String(row.project);
+  ensureEditRecovery(store,project);
+  const { from, to } = transitions[decision];
+  const update = store.db.prepare('UPDATE edits SET status=?,before=?,after=?,before_mode=?,after_mode=? WHERE id=? AND status=?');
+  const save = (edits:Edit[]) => {
+    for(const edit of edits) {
+      if(update.run(to,edit.before,edit.after,edit.before_mode??null,edit.after_mode??null,edit.id,from).changes!==1)throw new Problem(409,'changed');
+    }
+  };
+  const prepared=store.tx(()=>{
+    // Another process can publish a prepared batch between recovery and this transaction.
+    if(store.db.prepare('SELECT id FROM edit_batches WHERE project=?').get(project))throw new Problem(409,'changed');
+    const {selected:rows,exact}=selectedEdits(store,session,id,ids);
+    if(rows.some(edit=>edit.status!==from&&edit.status!==to))throw new Problem(409,'changed');
+    const pending=rows.filter(edit=>edit.status===from);
+    if(decision==='reject'){
+      for(const edit of pending)checkRejection(root,edit,exact.has(edit.path));
+      save(pending);
+      return;
+    }
+    const edits=merging?pending.map(edit=>resolveMerge(root,edit,body)):pending;
+    if(batch||exact.size)checkDistinctPaths(edits,exact);
+    const intent=prepareEditBatch(store,project,root,edits,decision==='undo',exact);
+    if(!intent){save(edits);return;}
+    return {intent,edits};
+  });
+  if(prepared){
+    const {intent,edits}=prepared;
+    try{
+      store.tx(()=>{
+        writeEditBatch(store,root,intent);
+        save(edits);
+      });
+    }catch(error){
+      const conflicts=recoverEditBatches(store,project,intent.id);
+      if(conflicts.length)throw new Problem(409,'edit_rollback',conflicts.join(', '));
+      throw error;
+    }
+  }
+  return { ok: true };
+}

@@ -1,0 +1,266 @@
+import {knownPreferences,interfaceLanguage,openPreferences,whileResponseIsHeld} from './browser-preferences.mjs';
+import assert from 'node:assert/strict';
+import fs from 'node:fs/promises';
+import os from 'node:os';
+import path from 'node:path';
+import { chromium } from 'playwright-core';
+import { startServer } from '../dist/server/http.js';
+
+const dir=await fs.mkdtemp(path.join(os.tmpdir(),'nuvora-layout-'));
+const root=path.join(dir,'project');
+await fs.mkdir(path.join(root,'src'),{recursive:true});
+await fs.writeFile(path.join(root,'src','example.ts'),'export const example = true;\n');
+let service,browser;
+const errors=[],checks=[];
+try {
+  service=await startServer({dir,root});
+  const executablePath=process.env.NUVORA_CHROMIUM;
+  browser=await chromium.launch(executablePath?{executablePath,headless:true}:{channel:'chrome',headless:true});
+  const page=await browser.newPage({viewport:{width:1440,height:900},reducedMotion:'no-preference'});
+  await knownPreferences(page);page.setDefaultTimeout(10000);
+  page.on('pageerror',error=>errors.push(error.message));
+  await page.goto(service.address+'/work');await page.locator('#prompt').waitFor();
+  await interfaceLanguage(page, 'en');
+  for(const width of [320,390]){
+    await page.setViewportSize({width,height:680});
+    await page.waitForFunction(()=>document.querySelector('.sidebar')?.getBoundingClientRect().right<=0);
+    for(const locale of ['en','uk']){
+      await interfaceLanguage(page,locale);
+      const obstructed=await page.locator('.topbar-actions').evaluate(actions=>
+        [...actions.querySelectorAll('button,select')].flatMap(control=>{
+          const bounds=control.getBoundingClientRect();
+          if(!bounds.width||!bounds.height)return [];
+          const hit=document.elementFromPoint(bounds.x+bounds.width/2,bounds.y+bounds.height/2);
+          return bounds.left<0||bounds.right>innerWidth||!control.contains(hit)
+            ? [control.getAttribute('aria-label')??control.className] : [];
+        }));
+      assert.deepEqual(obstructed,[],`Top bar controls at ${width}px in ${locale}`);
+    }
+  }
+  await interfaceLanguage(page,'en');
+  checks.push('search and TODO remain reachable at narrow widths across languages');
+  const modal=page.locator('#modal');
+  if(process.env.NUVORA_UI_SCREENSHOTS)await fs.mkdir(process.env.NUVORA_UI_SCREENSHOTS,{recursive:true});
+  const screenshot=async name=>{
+    if(!process.env.NUVORA_UI_SCREENSHOTS)return;
+    await page.waitForFunction(()=>!document.querySelector('#modal').getAnimations({subtree:true}).some(animation=>animation.playState==='running'));
+    await modal.screenshot({path:path.join(process.env.NUVORA_UI_SCREENSHOTS,name)});
+  };
+  const settle=()=>page.waitForFunction(()=>!document.querySelector('#modal').getAnimations().some(animation=>animation.playState==='running'));
+  const open=async()=>{await openPreferences(page);await modal.waitFor();await settle();};
+  const close=async()=>{await modal.locator('[data-act=close]').filter({visible:true}).first().click();await modal.waitFor({state:'hidden'});};
+  const tab=async name=>{
+    await modal.locator('.preftab[data-v="'+name+'"]').click();
+    await page.waitForFunction(name=>document.querySelector('#modal')?.dataset.page===name&&document.querySelector('#modal .prefpage')?.getAttribute('aria-busy')==='false',name);
+  };
+  const geometry=()=>modal.evaluate(node=>{
+    const r=node.getBoundingClientRect(),header=node.querySelector('.dialoghead').getBoundingClientRect();
+    const view=node.querySelector('.prefpage'),nav=node.querySelector('.prefs-nav');
+    const tab=node.querySelector('.preftab.active').getBoundingClientRect(),navigation=nav.getBoundingClientRect();
+    return {x:r.x,y:r.y,width:r.width,height:r.height,outerScroll:node.scrollHeight,outerHeight:node.clientHeight,
+      headerTop:header.top,headerBottom:header.bottom,viewTop:view.getBoundingClientRect().top,
+      viewBottom:view.getBoundingClientRect().bottom,content:view.scrollHeight,navWidth:nav.clientWidth,
+      activeLeft:tab.left,activeRight:tab.right,navLeft:navigation.left,navRight:navigation.right};
+  });
+  const sameFrame=(expected,actual)=>{
+    for(const field of ['x','y','width','height'])assert.ok(Math.abs(expected[field]-actual[field])<1,field+' changed: '+JSON.stringify({expected,actual}));
+    assert.ok(actual.outerScroll<=actual.outerHeight+1,'The dialog itself must not scroll');
+    assert.ok(actual.headerTop>=actual.y,'The header must remain inside the frame');
+    assert.ok(actual.viewBottom<=actual.y+actual.height+1,'Content must stay within the frame');
+    assert.ok(actual.activeLeft>=actual.navLeft-1&&actual.activeRight<=actual.navRight+1,'The active settings tab must remain visible');
+  };
+  for(const viewport of [{width:1440,height:900},{width:1024,height:640},{width:390,height:844}]){
+    await page.setViewportSize(viewport);
+    if(viewport.width<780)await page.locator('.mobile-menu').click();
+    await open();
+    const first=await geometry();
+    assert.ok(first.y>=0&&first.y+first.height<=viewport.height+1);
+    for(const name of ['models','general','personalization','skills','sync']){await tab(name);sameFrame(first,await geometry());}
+    await tab('models');
+    assert.equal(await modal.locator('.preftab[data-v=catalog]').count(),0);
+    await modal.getByRole('button',{name:'Add model',exact:true}).click();
+    assert.equal(await modal.locator('#service-model').count(),0);
+    const service=modal.locator('#model-service');
+    assert.ok(await service.locator('option').count()>100);
+    await service.selectOption('catalog:openai');
+    assert.ok(await modal.locator('#service-model optgroup option').count()>0);
+    sameFrame(first,await geometry());
+    await page.locator('.prefpage').evaluate(node=>{node.scrollTop=node.scrollHeight;});
+    sameFrame(first,await geometry());
+    if(viewport.width===1440)await screenshot('settings-model-services.png');
+    await tab('general');
+    if(viewport.width===1440)await screenshot('settings-general.png');
+    if(viewport.width===390){
+      assert.ok(await modal.locator('.theme-option').evaluateAll(cards=>cards.every(card=>{
+        const bounds=card.getBoundingClientRect(), preview=card.querySelector('.theme-preview').getBoundingClientRect();
+        return preview.left>=bounds.left&&preview.right<=bounds.right;
+      })));
+      await screenshot('settings-narrow.png');
+    }
+    await close();
+    if(viewport.width<780){await page.locator('.mobile-close').click();await page.waitForFunction(()=>document.querySelector('.sidebar').getBoundingClientRect().right<=0);}
+  }
+  checks.push('settings frame remains fixed during provider and model selection and scrolling at three viewport sizes');
+  await page.setViewportSize({width:1440,height:900});await open();await tab('models');
+  await modal.locator('#model-service').selectOption('local:ollama');
+  const beforeError=await geometry();
+  await page.route('**/api/models',route=>route.fulfill({status:400,contentType:'application/json',body:JSON.stringify({code:'provider_error',detail:'Long provider error '+ 'message '.repeat(250)})}));
+  await modal.locator('[data-act=discover]').click();
+  await page.locator('#form-error').getByText(/Long provider error/).waitFor();
+  assert.equal(await page.locator('.prefpage #form-error').count(),1);
+  sameFrame(beforeError,await geometry());
+  await page.unroute('**/api/models');await close();
+  checks.push('long asynchronous provider errors stay within the scrollable settings pane');
+  await open();
+  const nativeExit=await modal.evaluate(node=>{node.close();return {open:node.open,display:getComputedStyle(node).display,running:node.getAnimations().some(animation=>animation.playState==='running')};});
+  assert.equal(nativeExit.open,false);assert.notEqual(nativeExit.display,'none');assert.equal(nativeExit.running,true);
+  await modal.waitFor({state:'hidden'});
+  checks.push('native dialogs preserve immediate close semantics while their visual exit finishes');
+
+  const syncTab=()=>modal.locator('.preftab[data-v=sync]').click();
+  let statusReads=0;
+  const countSyncStatus=request=>{ if(request.url().endsWith('/api/sync/live-state'))statusReads++; };
+  page.on('request',countSyncStatus);
+  await open();
+  await whileResponseIsHeld(page,'**/api/sync/state',syncTab,async()=>{
+    await page.locator('.preferences-loading').waitFor();
+    await tab('general');
+  });
+  assert.equal(await modal.getAttribute('data-page'),'general');
+  await page.locator('#general-form').waitFor();
+  await whileResponseIsHeld(page,'**/api/sync/state',syncTab,close);
+  assert.equal(await page.locator('#modal[open]').count(),0);
+  page.off('request',countSyncStatus);
+  assert.equal(statusReads,0);
+  checks.push('late settings requests preserve the current page and stop after leaving Sync');
+
+  await page.route('**/api/models',route=>route.fulfill({contentType:'application/json',body:JSON.stringify({models:Array.from({length:30},(_,index)=>'discovered-model-'+index)})}));
+  const settledDialog=selector=>page.waitForFunction(selector=>{
+    const dialog=document.querySelector(selector);
+    return dialog?.open&&!dialog.getAnimations().some(animation=>animation.playState==='running');
+  },selector);
+  await open();await tab('models');
+  await modal.locator('#model-service').selectOption('local:ollama');
+  const quick=await modal.boundingBox();
+  await modal.locator('[data-act=discover]').click();
+  await modal.locator('#service-model option[value="model:discovered-model-0"]').waitFor({state:'attached'});
+  await modal.locator('select[name=kind]').selectOption('anthropic');
+  const changed=await modal.boundingBox();
+  assert.ok(Math.abs(quick.height-changed.height)<1&&Math.abs(quick.y-changed.y)<1);
+  const save=await modal.locator('.preferences-save button').boundingBox();
+  assert.ok(save.y>=changed.y&&save.y+save.height<=changed.y+changed.height,'Save must remain within the model settings frame');
+  const checkExit=async selector=>{
+    const result=await page.locator(selector).evaluate(dialog=>{
+      dialog.querySelector('.icon-button').click();
+      return {open:dialog.open,visible:getComputedStyle(dialog).display!=='none',
+        animating:dialog.getAnimations().some(animation=>animation.playState==='running')};
+    });
+    assert.deepEqual(result,{open:false,visible:true,animating:true});
+    await page.locator(selector).waitFor({state:'hidden'});
+  };
+  await close();
+  await page.unroute('**/api/models');
+  checks.push('model settings stay bounded during discovery and protocol changes, then animate out before unmounting');
+
+  await page.locator('[data-feature=files]').click();
+  await page.waitForFunction(()=>document.querySelector('[data-motion-kind=panel]')?.getAttribute('data-state')==='open');
+  const panelExit=await page.evaluate(()=>{document.querySelector('.panel-heading button').click();return {present:Boolean(document.querySelector('.context-panel')),state:document.querySelector('[data-motion-kind=panel]')?.dataset.state};});
+  assert.equal(panelExit.present,true);assert.equal(panelExit.state,'leaving');
+  await page.locator('.context-panel').waitFor({state:'detached'});
+  await page.keyboard.press('ControlOrMeta+k');
+  await settledDialog('.command-palette');
+  await checkExit('.command-palette');
+  await page.locator('[data-feature=files]').click();
+  await page.waitForFunction(()=>document.querySelector('[data-motion-kind=panel]')?.getAttribute('data-state')==='open');
+  await page.evaluate(()=>{document.querySelector('.panel-heading button').click();document.querySelector('[data-feature=files]').click();});
+  await page.waitForFunction(()=>document.querySelector('[data-motion-kind=panel]')?.getAttribute('data-state')==='open');
+  assert.equal(await page.locator('.context-panel').count(),1);
+  const folder=page.locator('.file-folder').first();
+  const expanded=await folder.evaluate(node=>node.getBoundingClientRect().height);
+  await folder.locator('summary').first().click();
+  await page.waitForFunction(()=>!document.querySelector('.file-folder').getAnimations({subtree:true}).some(animation=>animation.playState==='running'));
+  assert.ok(await folder.evaluate(node=>node.getBoundingClientRect().height)<expanded);
+  await folder.locator('summary').first().click();
+  await page.locator('.file-row').getByText('example.ts',{exact:true}).waitFor();
+  await page.locator('.panel-heading button').click();await page.locator('.context-panel').waitFor({state:'detached'});
+  checks.push('panels and command search have exit transitions; rapid reopening leaves one interactive instance');
+
+  const selectedCoreMoves=await page.evaluate(()=>new Promise(resolve=>{
+    const switcher=document.querySelector('.core-switch');
+    const timeout=setTimeout(()=>resolve(false),1500);
+    switcher.addEventListener('transitionrun',event=>{
+      if(event.pseudoElement!=='::before'||event.propertyName!=='transform')return;
+      clearTimeout(timeout);resolve(true);
+    });
+    switcher.querySelector('button').click();
+  }));
+  assert.ok(selectedCoreMoves,'The selection plate should slide on core change');
+  await page.locator('.core-switch[data-active=daily]').waitFor();
+  await page.locator('#prompt').waitFor();
+  await page.locator('.core-switch button').last().click();
+  await page.locator('.core-switch[data-active=work]').waitFor();
+  await page.locator('#prompt').waitFor();
+  checks.push('core selection slides to the new destination and the workspace remains usable');
+
+  const background=selector=>page.locator(selector).evaluate(node=>getComputedStyle(node).backgroundColor);
+  const waitForCanvas=color=>page.waitForFunction(expected=>
+    getComputedStyle(document.querySelector('.main-stage')).backgroundColor===expected,color);
+  const assertDarkTheme=async()=>{
+    await page.locator('html[data-theme=dark]').waitFor();
+    await waitForCanvas('rgb(34, 34, 32)');
+    for(const selector of ['.sidebar','.topbar'])assert.equal(await background(selector),'rgb(27, 27, 25)');
+    assert.equal(await background('.composer'),'rgb(41, 41, 39)');
+  };
+  const saveTheme=async theme=>{
+    await modal.locator('.theme-option').filter({has:page.locator('input[name=theme][value="'+theme+'"]')}).click();
+    await modal.locator('#general-form button.primary').click();
+    await modal.waitFor({state:'hidden'});
+  };
+  await open();await tab('general');
+  const darkPreview='.theme-preview[data-preview=dark]';
+  assert.equal(await background(darkPreview),'rgb(34, 34, 32)');
+  assert.equal(await background(darkPreview+' .theme-preview-sidebar'),'rgb(27, 27, 25)');
+  await saveTheme('dark');
+  await page.reload();await page.locator('#prompt').waitFor();
+  await assertDarkTheme();
+  await open();await tab('general');
+  assert.equal(await background('#modal'),'rgb(41, 41, 39)');
+  assert.equal(await background('.prefs-sidebar'),'rgb(34, 34, 32)');
+  await page.waitForFunction(()=>getComputedStyle(document.querySelector('#modal'),'::backdrop').backgroundColor==='rgba(11, 12, 15, 0.46)');
+  await screenshot('settings-dark.png');
+  await close();
+
+  await page.locator('.core-switch button').first().click();
+  await page.locator('.core-switch[data-active=daily]').waitFor();await page.locator('#prompt').waitFor();
+  await assertDarkTheme();
+  await page.emulateMedia({colorScheme:'light'});
+  await open();await tab('general');await saveTheme('system');
+  await page.locator('html[data-theme=light]').waitFor();
+  await waitForCanvas('rgb(253, 253, 250)');
+  await page.emulateMedia({colorScheme:'dark'});await assertDarkTheme();
+  await page.locator('.core-switch button').last().click();
+  await page.locator('.core-switch[data-active=work]').waitFor();await page.locator('#prompt').waitFor();
+  checks.push('dark workspace surfaces persist on reload, across both cores and when following the system');
+
+  async function setMotion(enabled){
+    await open();await tab('general');await page.locator('#general-form [name=motion]').setChecked(enabled);
+    await page.locator('#general-form button.primary').click();await modal.waitFor({state:'hidden'});
+  }
+  async function instantPanel(){
+    await page.locator('[data-feature=files]').click();await page.locator('.context-panel').waitFor();
+    const exit=await page.evaluate(()=>{document.querySelector('.panel-heading button').click();return Boolean(document.querySelector('.context-panel'));});
+    assert.equal(exit,false,'Reduced-motion closing must not wait for animation');
+  }
+  await setMotion(false);await instantPanel();
+  assert.equal(await page.locator('.core-switch').evaluate(node=>getComputedStyle(node,'::before').transitionDuration),'0s');
+  await open();
+  assert.equal(await modal.evaluate(node=>getComputedStyle(node).transitionDuration),'0s');
+  assert.equal(await modal.evaluate(node=>getComputedStyle(node,'::backdrop').transitionDuration),'0s');
+  await close();
+  await setMotion(true);await page.emulateMedia({reducedMotion:'reduce'});await instantPanel();
+  checks.push('both application and system reduced-motion preferences bypass animation');
+  assert.deepEqual(errors,[]);
+  console.log(JSON.stringify(checks,null,2));
+} finally {
+  await browser?.close();await service?.close();await fs.rm(dir,{recursive:true,force:true});
+}

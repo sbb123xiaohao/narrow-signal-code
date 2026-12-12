@@ -1,0 +1,19 @@
+{
+  "format": "nuvora-plugin-v1",
+  "id": "focus-titlebar",
+  "name": "Focus Title Bar",
+  "version": "1.0.0",
+  "description": "在标题栏显示专注标记和搜索入口。",
+  "modes": ["chat", "plan", "build"],
+  "tools": [],
+  "titlebar": {
+    "api": 1,
+    "permission": "ui.titlebar",
+    "items": [
+      {"id":"focus","label":"Focus","slot":"left","icon":"star","order":10},
+      {"id":"search","label":"搜索","slot":"center","icon":"search","action":"search"},
+      {"id":"settings","label":"设置","slot":"right","icon":"settings","action":"settings","hidden":true}
+    ],
+    "style":{"background":"#233738","foreground":"#f3f6ef","height":48,"buttons":"round","layout":"default"}
+  }
+}

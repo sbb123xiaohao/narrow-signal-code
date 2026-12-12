@@ -1,0 +1,20 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>Titlebar widget</title>
+<style>body{margin:0;overflow:auto;font:13px system-ui;color:CanvasText;background:Canvas;color-scheme:light dark}</style>
+<body>
+<div id="widget"></div>
+<script>
+  addEventListener('message', function initialize(event) {
+    if (event.source !== parent) return;
+    removeEventListener('message', initialize);
+    const {html, css, script} = event.data;
+    const style = document.createElement('style');
+    style.textContent = css || '';
+    document.head.append(style);
+    document.getElementById('widget').innerHTML = html;
+    const code = document.createElement('script');
+    code.textContent = script || '';
+    document.body.append(code);
+  });
+</script>

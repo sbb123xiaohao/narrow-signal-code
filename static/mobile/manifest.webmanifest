@@ -1,0 +1,12 @@
+{
+  "id": "/mobile/",
+  "name": "Narrow Signal",
+  "short_name": "Narrow Signal",
+  "lang": "zh-CN",
+  "start_url": "/mobile/",
+  "scope": "/mobile/",
+  "display": "standalone",
+  "background_color": "#f3f4ee",
+  "theme_color": "#f3f4ee",
+  "icons": [{"src": "/mobile/icon.png", "sizes": "512x512", "type": "image/png"}]
+}

@@ -1,0 +1,74 @@
+{
+  "format": "nuvora-plugin-v1",
+  "id": "pocket-cat",
+  "name": "橘团 · 像素桌宠",
+  "version": "1.1.0",
+  "description": "橘团会偶尔眨眼、挥爪。试试摸摸头、轻抚或长按。启用后，在设置的桌宠页选择橘团即可。",
+  "modes": [
+    "chat",
+    "plan",
+    "build"
+  ],
+  "tools": [],
+  "customization": {
+    "api": 1,
+    "permission": "ui.customization",
+    "pet": {
+      "name": "橘团",
+      "size": 120,
+      "head": { "x": 17, "y": 13, "width": 66, "height": 43 },
+      "interactions": {
+        "pat": {
+          "action": { "frames": [0, 2, 12, 13, 12, 2, 0], "fps": 6 },
+          "messages": ["喵～", "再摸一下？", "是你呀！"],
+          "effect": "heart", "durationMs": 2200, "cooldownMs": 2400
+        },
+        "stroke": {
+          "action": { "frames": [0, 2, 14, 15, 16, 2], "fps": 4 },
+          "messages": ["呼噜呼噜……", "好舒服。"], "effect": "spark"
+        },
+        "hold": {
+          "action": { "frames": [2, 17, 18, 19, 18, 17], "fps": 3 },
+          "messages": ["眯一会儿。"], "effect": "none", "durationMs": 4000
+        }
+      },
+      "sheet": {
+        "columns": 4,
+        "rows": 5
+      },
+      "actions": {
+        "idle": {
+          "frames": [0, 0, 0, 1, 1, 1, 0, 0, 2, 0, 0, 1, 1, 1, 0],
+          "fps": 5
+        },
+        "thinking": {
+          "frames": [3, 4, 5, 5],
+          "fps": 4
+        },
+        "done": {
+          "frames": [6, 7, 8, 6, 0],
+          "fps": 6
+        },
+        "error": {
+          "frames": [9, 10, 9, 10, 0, 0],
+          "fps": 6
+        },
+        "hello": {
+          "frames": [11, 12, 13, 12, 13, 12],
+          "fps": 5
+        },
+        "stretch": {
+          "frames": [14, 15, 15, 16, 14],
+          "fps": 3
+        },
+        "rest": {
+          "frames": [17, 18, 19, 19],
+          "fps": 2
+        }
+      }
+    },
+    "images": {
+      "pet": "data:image/png;base64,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"
+    }
+  }
+}

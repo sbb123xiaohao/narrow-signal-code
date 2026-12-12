@@ -1,0 +1,54 @@
+{
+  "format": "nuvora-plugin-v1",
+  "id": "workbench-ink",
+  "name": "墨青",
+  "version": "1.0.0",
+  "description": "给日常和工作界面换上青色重点色、柔和气泡和稍大的正文字体。",
+  "modes": [
+    "chat",
+    "plan",
+    "build"
+  ],
+  "tools": [],
+  "customization": {
+    "api": 1,
+    "permission": "ui.customization",
+    "variables": {
+      "common": {
+        "--sans": "\"Microsoft YaHei UI\", \"PingFang SC\", sans-serif",
+        "--mono": "Consolas, monospace",
+        "--text-chat": "17px",
+        "--text-composer": "16px",
+        "--weight-label": "550",
+        "--leading-chat": "1.8",
+        "--radius-xs": "6px",
+        "--radius-md": "10px",
+        "--radius-lg": "16px",
+        "--radius-composer": "18px",
+        "--radius-tail": "3px",
+        "--space-3": "14px",
+        "--reading-width": "860px",
+        "--motion-fast": "140ms"
+      },
+      "light": {
+        "--canvas": "#fafcfc",
+        "--surface-soft": "#edf5f3",
+        "--surface-hover": "#deeeeb",
+        "--accent": "#126757",
+        "--bubble-bg": "#e0f1ec",
+        "--composer-border": "#b0ccc6",
+        "--shadow-popover": "0 4px 18px #1031261a"
+      },
+      "dark": {
+        "--canvas": "#19201f",
+        "--surface": "#222b29",
+        "--surface-soft": "#161e1c",
+        "--surface-hover": "#31413d",
+        "--accent": "#8cdec7",
+        "--bubble-bg": "#264039",
+        "--composer-border": "#577a71",
+        "--shadow-popover": "0 6px 22px #00000066"
+      }
+    }
+  }
+}

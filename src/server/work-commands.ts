@@ -1,0 +1,207 @@
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { createHash, randomUUID } from 'node:crypto';
+import { Problem, commandEditLimit, type Edit, type Project } from '../shared/contracts.js';
+import { sandboxBackends, type SandboxBackend } from '../shared/permissions.js';
+import type { InstalledPlugin, PluginArguments } from '../shared/plugins.js';
+import { checkedPath, exactFileName, renameName } from './files.js';
+import { createIsolatedWorkspace, refreshIsolationBackend } from './isolation.js';
+import type { SandboxOutput } from './isolation-runtime.js';
+import { populateProject, readProjectFile, type ProjectFile, type SandboxSnapshot } from './sandbox-files.js';
+import type { Store } from './store.js';
+
+const minimumTimeout = 1000;
+// The native Windows launcher has its own 18-second deadline. Leave time for shutdown.
+const maximumTimeout = (backend?: SandboxBackend) => backend === 'appcontainer' ? 15_000 : 90_000;
+const defaultTimeout = (backend?: SandboxBackend) => Math.min(30_000, maximumTimeout(backend));
+export function commandInputSchema(backend?: SandboxBackend) {
+  return {
+    type: 'object', additionalProperties: false, required: ['program', 'argv'],
+    properties: {
+      program: {type:'string', description:'Executable name or path inside the sandbox'},
+      argv: {type:'array', items:{type:'string'}, maxItems:64, description:'One string per literal argument, or [] for no arguments'},
+      timeoutMs: {type:'integer', minimum:minimumTimeout, maximum:maximumTimeout(backend), default:defaultTimeout(backend)},
+    },
+  };
+}
+
+export const workCommands: InstalledPlugin = {
+  enabled: true,
+  revision: 'builtin-restricted-command-1',
+  manifest: {
+    format: 'nuvora-plugin-v1', id: 'nuvora-restricted-command', name: 'Narrow Signal Work', version: '1.0.0',
+    description: 'Run a local command in an offline project copy under the workspace approval mode.',
+    modes: ['build'],
+    tools: [{
+      id: 'run',
+      description: 'Request a local build, test, or project command. Pass the executable separately from its argument array. Each command starts from a fresh offline copy of the saved project, without installed project dependencies. The working directory is the project root.',
+      parameters: {
+        program: { type: 'string', description: 'Executable name or absolute sandbox path', required: true },
+        argv: { type: 'string', description: 'JSON array of individual argument strings', required: true },
+        timeoutMs: { type: 'integer', description: 'Optional timeout in milliseconds', required: false },
+      },
+      files: 'none', code: '',
+    }],
+  },
+};
+
+export function restrictedCommandBackend(revision: string): SandboxBackend | undefined {
+  if (revision === workCommands.revision) return 'bubblewrap';
+  if (revision.startsWith(workCommands.revision + ':wsl-bubblewrap:') && /:[0-9a-f]{64}$/.test(revision))
+    return 'wsl-bubblewrap';
+  return sandboxBackends.find(backend => revision === workCommands.revision + ':' + backend);
+}
+
+function commandRevision(backend: SandboxBackend, distro?: string) {
+  const revision = workCommands.revision + ':' + backend;
+  return backend === 'wsl-bubblewrap' && distro
+    ? revision + ':' + createHash('sha256').update(distro).digest('hex')
+    : revision;
+}
+
+export function restrictedToolFor(backend: SandboxBackend, distro?: string): InstalledPlugin {
+  const [tool] = workCommands.manifest.tools;
+  const environment = backend === 'appcontainer' ? 'Use a Windows executable (.exe) or call node, git, or python directly when installed.' :
+    backend === 'seatbelt' ? 'Use a macOS system executable or call an installed node, git, or python directly. The command cannot start subprocesses.' :
+      'Use Linux executables and Linux paths.';
+  return {
+    ...workCommands, revision: commandRevision(backend, distro),
+    manifest: { ...workCommands.manifest, tools: [{ ...tool, description: tool.description + ' ' + environment }] },
+  };
+}
+
+export function parseRestrictedCommand(value: unknown, backend?: SandboxBackend) {
+  if (!value || typeof value !== 'object' || Array.isArray(value) ||
+      Object.keys(value).some(key => !['program', 'argv', 'timeoutMs'].includes(key))) return;
+  const {program, argv, timeoutMs} = value as PluginArguments;
+  if (typeof program !== 'string' || !program.trim() || program.trim() !== program ||
+      program.length > 500 || program.includes('\0') ||
+      (timeoutMs !== undefined && (typeof timeoutMs !== 'number' || !Number.isInteger(timeoutMs) ||
+        timeoutMs < minimumTimeout || timeoutMs > maximumTimeout(backend)))) return;
+  let list: unknown = argv;
+  if (typeof argv === 'string') {
+    try { list = JSON.parse(argv); } catch { return; }
+  }
+  if (!Array.isArray(list) || list.length > 64 ||
+      list.some(arg => typeof arg !== 'string' || arg.length > 4096 || arg.includes('\0'))) return;
+  return { program, args: list as string[], timeoutMs: timeoutMs ?? defaultTimeout(backend) };
+}
+
+type FileProposal = Pick<Edit, 'path' | 'before' | 'after' | 'before_mode' | 'after_mode'>;
+type CommandRun = { output: SandboxOutput; seed: ReturnType<typeof populateProject> };
+
+function collectCommandEdits(store: Store, project: Project, session: string, message: string, call: string,
+                             snapshot: SandboxSnapshot, originals: Map<string, ProjectFile>) {
+  let omitted = snapshot.omitted;
+  const deletions = [...originals].filter(([relative]) => !snapshot.files.has(relative));
+  const folded = new Map<string, [string, ProjectFile] | null>();
+  const deletedText = new Map<string, ProjectFile | null>();
+  for (const deletion of deletions) {
+    const key = renameName(deletion[0]);
+    folded.set(key, folded.has(key) ? null : deletion);
+    const source = deletion[1];
+    deletedText.set(source.text, deletedText.has(source.text) ? null : source);
+  }
+  const pending = store.db.prepare("SELECT 1 FROM edits WHERE session=? AND path=? AND status='pending'");
+  const add = store.db.prepare(
+    "INSERT INTO edits(id,session,path,before,after,status,message,before_mode,after_mode,tool_call) VALUES(?,?,?,?,?,'pending',?,?,?,?)"
+  );
+  const proposals: FileProposal[] = [], renamed: FileProposal[] = [];
+  const allNames = new Set<string>();
+  for (const [relative, after] of snapshot.files) {
+    const original = originals.get(relative);
+    const before = original?.text ?? null;
+    if (after === before) continue;
+    if (proposals.length + renamed.length === commandEditLimit || pending.get(session, relative)) {
+      omitted = true;
+      continue;
+    }
+    const caseRename = before === null ? folded.get(renameName(relative)) : undefined;
+    const snapshotMode = snapshot.modes.get(relative) ?? 0;
+    const sameText = before === null ? deletedText.get(after) : undefined;
+    const movedMode = sameText?.mode != null && (sameText.mode | 0o600) === snapshotMode ? sameText.mode : null;
+    try {
+      const current = checkedPath(project.root, relative);
+      if (before === null && fs.lstatSync(current, { throwIfNoEntry: false }) &&
+          (!caseRename || exactFileName(current) || path.relative(checkedPath(project.root, caseRename[0]), fs.realpathSync.native(current)))) {
+        omitted = true;
+        continue;
+      }
+    } catch { omitted = true; continue; }
+    const edit = {
+      path: relative, before, after, before_mode: original?.mode,
+      after_mode: original?.mode ?? caseRename?.[1].mode ?? movedMode ??
+        (snapshotMode & 0o111 && process.platform !== 'win32' ? snapshotMode & 0o755 : null),
+    };
+    if (caseRename) {
+      const key = renameName(relative);
+      if (allNames.has(key)) omitted = true;
+      allNames.add(key);
+      renamed.push(edit);
+    } else {
+      proposals.push(edit);
+    }
+  }
+
+  // A missing file is evidence of deletion only after a complete export. If
+  // an output could not be proposed, keep the original side of any rename.
+  if (proposals.length + renamed.length + deletions.length > commandEditLimit || deletions.some(([relative, before]) =>
+    pending.get(session, relative) || readProjectFile(project.root, relative)?.text !== before.text)) {
+    omitted = true;
+  }
+  if (!omitted) {
+    proposals.push(...renamed);
+    for (const [relative, before] of deletions) {
+      proposals.push({ path: relative, before: before.text, after: null, before_mode: before.mode });
+    }
+  }
+  const editIds = proposals.map(edit => {
+    const id = randomUUID();
+    add.run(id, session, edit.path, edit.before, edit.after, message, edit.before_mode ?? null, edit.after_mode ?? null, call);
+    return id;
+  });
+  return { changesOmitted: omitted, editIds };
+}
+
+// The caller records the result and its file proposals in the same transaction.
+export function recordCommandResult(store: Store, project: Project, session: string, message: string, call: string, run: CommandRun) {
+  const { result, ...output } = run.output;
+  const changes = output.code === 0 && result
+    ? collectCommandEdits(store, project, session, message, call, result, run.seed.originals)
+    : { changesOmitted: false, editIds: [] };
+  return { output: { ...output, projectFilesOmitted: run.seed.omitted, changesOmitted: changes.changesOmitted },
+    editIds: changes.editIds };
+}
+
+export async function runProjectCommand(store: Store, project: Project, args: PluginArguments,
+                                        signal: AbortSignal | undefined, approvedRevision: string,
+                                        canRun?: () => boolean): Promise<CommandRun> {
+  const command = parseRestrictedCommand(args, restrictedCommandBackend(approvedRevision));
+  if (!command) throw new Problem(400, 'invalid_input');
+  if (signal?.aborted) throw new Problem(409, 'tool_cancelled');
+  const settings = store.settings();
+  const mode = settings.sandboxMode;
+  const distro = settings.wslDistro;
+  const backend = await refreshIsolationBackend(project.root, mode, distro);
+  if (signal?.aborted) throw new Problem(409, 'tool_cancelled');
+  if (!backend.supported || backend.backend === 'unsupported') throw new Problem(403, 'isolation_unavailable', backend.reason ?? undefined);
+  const current = store.settings();
+  const savedRevision = approvedRevision === workCommands.revision ? commandRevision('bubblewrap') : approvedRevision;
+  if (savedRevision !== commandRevision(backend.backend, distro) || mode !== current.sandboxMode ||
+      (backend.backend === 'wsl-bubblewrap' && (distro ?? '') !== (current.wslDistro ?? '')))
+    throw new Problem(409, 'isolation_changed');
+  if (path.relative(project.root, fs.realpathSync.native(project.root)) ||
+      project.root === path.parse(project.root).root || project.root === os.homedir()) {
+    throw new Problem(403, 'isolated_project_required');
+  }
+  const sandbox = createIsolatedWorkspace(backend.backend, distro);
+  try {
+    const seed = populateProject(project.root, sandbox.projectRoot, signal);
+    if (canRun && !canRun()) throw new Problem(409, 'operation_permission_changed');
+    const output = await sandbox.run(command.program, command.args, { signal, timeoutMs:command.timeoutMs });
+    return { output, seed };
+  } finally {
+    sandbox.cleanup();
+  }
+}

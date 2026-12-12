@@ -1,0 +1,96 @@
+signal-pet { display: block; width: 100%; height: 100%; pointer-events: none; }
+signal-pet .signal-frame {
+  position: relative;
+  display: grid;
+  place-items: center;
+  width: 100%;
+  height: 100%;
+  overflow: hidden;
+  transform-origin: 50% 88%;
+}
+signal-pet .signal-frame > img { position: absolute; inset: 0 auto auto 0; width: 100%; height: 100%; max-width: none; max-height: none; object-fit: contain; }
+.signal-face {
+  position: relative;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  isolation: isolate;
+  width: 78%;
+  height: 60%;
+  margin-top: 14%;
+  gap: 26%;
+  border-radius: 43% 43% 38% 38% / 55% 55% 40% 40%;
+  background:
+    radial-gradient(ellipse 4% 3% at 50% 62%, #212420 90%, transparent 100%),
+    radial-gradient(ellipse 9% 6% at 19% 65%, #efab937a 88%, transparent 100%),
+    radial-gradient(ellipse 9% 6% at 81% 65%, #efab937a 88%, transparent 100%),
+    radial-gradient(ellipse 20% 18% at 50% 68%, #ffffff55 96%, transparent 100%),
+    var(--pet-color);
+  box-shadow: inset 0 -2px 0 #0002;
+}
+.signal-face::before, .signal-face::after {
+  content: "";
+  position: absolute;
+  z-index: -1;
+  top: -19%;
+  width: 39%;
+  height: 60%;
+  background: var(--pet-color);
+  border-radius: 16% 75% 0 40%;
+}
+.signal-face::before { left: 4%; transform: rotate(6deg); }
+.signal-face::after { right: 4%; transform: scaleX(-1) rotate(6deg); }
+.signal-face i { width: 10%; height: 24%; background: #19211e; border-radius: 99px; box-shadow: 0 1px 0 #fff4; }
+signal-pet[data-state="rest"] .signal-face i, signal-pet[data-motion="sleep"] .signal-face i { transform: scale(1.3,.18); }
+signal-pet[data-motion="breathe"] .signal-face i { animation: pet-blink 5s ease-in-out infinite; }
+signal-pet[data-motion="breathe"] .signal-frame { animation: pet-breathe 4s ease-in-out infinite; }
+signal-pet[data-motion="sway"] .signal-frame { animation: pet-sway 1.5s ease-in-out infinite; }
+signal-pet[data-motion="bounce"] .signal-frame { animation: pet-bounce .75s ease-in-out infinite; }
+signal-pet[data-motion="shake"] .signal-frame { animation: pet-shake .85s ease-in-out infinite; }
+signal-pet[data-motion="wave"] .signal-frame { animation: pet-wave 1s ease-in-out infinite; }
+signal-pet[data-motion="stretch"] .signal-frame { animation: pet-stretch 1.6s ease-in-out infinite; }
+signal-pet[data-motion="sleep"] .signal-frame { animation: pet-sleep 4s ease-in-out infinite; }
+@keyframes pet-blink { 93%, 100% { scale: 1; } 96% { scale: 1 .15; } }
+@keyframes pet-breathe { 50% { transform: translateY(-3%) scaleY(1.025); } }
+@keyframes pet-sway { 25% { transform: rotate(-6deg); } 75% { transform: rotate(6deg); } }
+@keyframes pet-bounce { 15%, 85% { transform: scale(1.06,.91); } 48% { transform: translateY(-12%); } }
+@keyframes pet-shake { 15%, 45% { transform: translateX(5%); } 30%, 60% { transform: translateX(-5%); } }
+@keyframes pet-wave { 28%, 68% { transform: rotate(-10deg); } 48% { transform: rotate(6deg); } }
+@keyframes pet-stretch { 40% { transform: scale(.9,1.13); } 75% { transform: scale(1.07,.94); } }
+@keyframes pet-sleep { 0%, 100% { transform: scaleY(.76); } 50% { transform: scaleY(.82); } }
+@media (prefers-reduced-motion: reduce) { signal-pet * { animation: none !important; } }
+signal-pet { position: relative; }
+signal-pet .signal-head {
+  position: absolute;
+  pointer-events: auto;
+  touch-action: none;
+  user-select: none;
+  -webkit-app-region: no-drag;
+  cursor: grab;
+  border: 0;
+  border-radius: 30%;
+  background: transparent;
+  padding: 0;
+}
+signal-pet .signal-head:active { cursor: grabbing; }
+signal-pet .signal-head:focus-visible { outline: 2px solid currentColor; outline-offset: 1px; }
+signal-pet[data-motion="nuzzle"] .signal-frame { animation: pet-nuzzle .95s ease-in-out infinite; }
+signal-pet[data-look] .signal-frame { animation: pet-look 2.4s ease-in-out; }
+signal-pet:is([data-state="pat"],[data-state="stroke"],[data-state="hold"]) .signal-face i {
+  height: 15%; border-top: 2px solid currentColor; background: transparent; box-shadow: none;
+}
+signal-pet[data-effect="heart"]::after, signal-pet[data-effect="spark"]::after {
+  content: "♥";
+  position: absolute;
+  top: 7%;
+  right: 3%;
+  color: #ef6a73;
+  text-shadow: 0 1px 1px #54231a33;
+  font: bold var(--effect-size, 22px)/1 system-ui, sans-serif;
+  animation: pet-float 1.1s ease-out infinite;
+}
+signal-pet[data-effect="spark"]::after { content: "✦"; color: #e8a73f; }
+signal-pet[data-still]::after { animation: none; }
+@keyframes pet-nuzzle { 28% { transform: translateY(4%) rotate(-7deg) scaleY(.9); } 70% { transform: rotate(5deg); } }
+@keyframes pet-float { 0% { opacity: 0; transform: translate(-35%,70%) scale(.6); } 35% { opacity: 1; } 100% { opacity: 0; transform: translateY(-50%); } }
+@keyframes pet-look { 22%,38% { transform: translateX(-5%) rotate(-7deg); } 57%,75% { transform: translateX(5%) rotate(7deg); } }

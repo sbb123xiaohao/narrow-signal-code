@@ -1,0 +1,145 @@
+/* Workbench selects use the platform picker so it stays attached during resizing and scrolling. */
+@supports (appearance: base-select) and selector(select::picker(select)) {
+  select:where(:not([multiple], [size]:not([size="1"]))) {
+    appearance: base-select;
+    align-items: center;
+    gap: calc(var(--space-2, 8px) * 6 / 8);
+    cursor: pointer;
+    transition:
+      background-color var(--select-motion, var(--motion-fast, 150ms)) var(--ease, ease-out),
+      border-color var(--select-motion, var(--motion-fast, 150ms)) var(--ease, ease-out);
+  }
+
+  select:where(:not([multiple], [size]:not([size="1"]))):disabled {
+    cursor: default;
+    opacity: var(--opacity-disabled, .5);
+  }
+
+  select:where(:not(.project-select-wrap *))::picker-icon {
+    box-sizing: border-box;
+    flex: none;
+    color: var(--muted, currentColor);
+    content: "";
+    inline-size: .55em;
+    block-size: .55em;
+    margin-inline-start: auto;
+    border-inline-end: 1.5px solid;
+    border-block-end: 1.5px solid;
+    rotate: 45deg;
+    translate: 0 -.15em;
+    transition:
+      rotate var(--select-motion, var(--motion-fast, 150ms)) var(--ease, ease-out),
+      translate var(--select-motion, var(--motion-fast, 150ms)) var(--ease, ease-out);
+  }
+
+  select:where(:not(.project-select-wrap *)):open::picker-icon {
+    rotate: 225deg;
+    translate: 0 .15em;
+  }
+
+  select:where(:not(.project-select-wrap *))::picker(select) {
+    appearance: base-select;
+    box-sizing: border-box;
+    inline-size: max-content;
+    min-inline-size: min(anchor-size(inline), calc(100dvi - 24px));
+    max-inline-size: min(28rem, calc(100dvi - 24px));
+    max-block-size: min(21rem, 56dvh);
+    margin-block: calc(var(--space-2, 8px) * 5 / 8);
+    padding: var(--space-1, 4px);
+    overflow: auto;
+    overscroll-behavior: contain;
+    scrollbar-width: thin;
+    scrollbar-color: var(--line-strong, light-dark(#c6cad2, #51535c)) transparent;
+    border: var(--stroke, 1px) solid var(--line-strong, light-dark(#c6cad2, #51535c));
+    border-radius: var(--radius-md, 8px);
+    color: var(--ink, light-dark(#14171c, #eceef2));
+    background: var(--surface, light-dark(#ffffff, #2d2e33));
+    box-shadow: var(--shadow-popover, 0 4px 14px rgb(0 0 0 / .1));
+    opacity: 0;
+    scale: .98;
+    transition:
+      opacity var(--select-motion, var(--motion-fast, 150ms)) var(--ease, ease-out),
+      scale var(--select-motion, var(--motion-fast, 150ms)) var(--ease, ease-out),
+      display var(--select-motion, var(--motion-fast, 150ms)) allow-discrete,
+      overlay var(--select-motion, var(--motion-fast, 150ms)) allow-discrete;
+  }
+
+  select:where(:not(.project-select-wrap *)):open::picker(select) {
+    opacity: 1;
+    scale: 1;
+  }
+
+  @starting-style {
+    select:where(:not(.project-select-wrap *)):open::picker(select) {
+      opacity: 0;
+      scale: .98;
+    }
+  }
+
+  select:where(:not([multiple], [size]:not([size="1"]))) option {
+    align-items: center;
+    gap: calc(var(--space-3, 12px) * 10 / 12);
+    min-block-size: var(--control-h, 32px);
+    padding: calc(var(--space-2, 8px) * 6 / 8) calc(var(--space-3, 12px) * 9 / 12);
+    border-radius: var(--radius-xs, 4px);
+    color: inherit;
+    line-height: var(--leading-label, 1.35);
+    white-space: normal;
+    overflow-wrap: anywhere;
+    transition: background-color var(--select-motion, var(--motion-fast, 150ms)) var(--ease, ease-out);
+  }
+
+  select:where(:not([multiple], [size]:not([size="1"]))) option:checked {
+    color: var(--ink, light-dark(#14171c, #eceef2));
+    background: var(--accent-soft, light-dark(#e4edf3, #263540));
+  }
+
+  select:where(:not([multiple], [size]:not([size="1"]))) optgroup {
+    padding-block-start: calc(var(--space-2, 8px) * 3 / 4);
+    color: var(--muted, light-dark(#5b5a52, #b6b4a9));
+    font-size: var(--text-meta, 12px);
+    font-weight: var(--weight-label, 550);
+  }
+
+  select:where(:not([multiple], [size]:not([size="1"]))) optgroup option {
+    color: var(--ink, light-dark(#14171c, #eceef2));
+    font-size: var(--text-label, 13px);
+    font-weight: var(--weight-regular, 400);
+  }
+
+  select:where(:not([multiple], [size]:not([size="1"]))) option:enabled:is(:hover, :focus-visible) {
+    background: var(--surface-hover, light-dark(#e9eaed, #37393f));
+  }
+
+  select:where(:not([multiple], [size]:not([size="1"]))) option:focus-visible {
+    outline: var(--stroke, 1px) solid var(--focus, light-dark(#2f5a78, #93b7cf));
+    outline-offset: calc(-1 * calc(var(--space-1, 4px) * 1 / 4));
+  }
+
+  select:where(:not([multiple], [size]:not([size="1"]))) option:disabled {
+    opacity: var(--opacity-disabled, .5);
+  }
+
+  select:where(:not([multiple], [size]:not([size="1"]))) option::checkmark {
+    order: 1;
+    flex: none;
+    margin-inline-start: auto;
+    color: var(--accent-strong, light-dark(#2f5570, #93b7cf));
+  }
+
+  @media (pointer: coarse) {
+    select:where(:not([multiple], [size]:not([size="1"]))) option {
+      min-block-size: 44px;
+    }
+  }
+
+  :root[data-motion="off"] {
+    --select-motion: 0ms;
+  }
+
+  @media (prefers-reduced-motion: reduce) {
+    :root {
+      --select-motion: 0ms;
+    }
+  }
+}

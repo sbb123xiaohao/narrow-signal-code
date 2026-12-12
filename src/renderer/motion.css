@@ -1,0 +1,233 @@
+:root {
+  --motion-enter: cubic-bezier(.17, .77, .21, 1);
+  --motion-slide: cubic-bezier(.22, .9, .28, 1.08);
+  --motion-exit: cubic-bezier(.42, 0, .68, .52);
+}
+.intro-built-in .intro-logo {
+  letter-spacing: var(--tracking-tight);
+  animation: launch-logo var(--motion-intro) ease both;
+}
+.intro-built-in .intro-logo img { filter: grayscale(1); }
+.intro-built-in[data-animation="fade"] .intro-logo { animation-name: launch-fade; }
+.intro-built-in[data-animation="slide"] .intro-logo { animation-name: launch-slide; }
+.intro-built-in[data-animation="zoom"] .intro-logo { animation-name: launch-zoom; }
+.intro-built-in[data-animation="still"] .intro-logo { animation: none; }
+@keyframes launch-fade { 0%, 100% { opacity: 0; } 22%, 82% { opacity: 1; } }
+@keyframes launch-slide { 0% { opacity: 0; translate: 0 30px; } 25%, 84% { opacity: 1; translate: 0 0; } 100% { opacity: 0; translate: 0 -16px; } }
+@keyframes launch-zoom { 0% { opacity: 0; scale: .82; } 28%, 84% { opacity: 1; scale: 1; } 100% { opacity: 0; scale: 1.065; } }
+@keyframes launch-logo {
+  0% { opacity: 0; transform: translateY(5px); }
+  18%, 86% { opacity: 1; transform: none; }
+  100% { opacity: 0; transform: none; }
+}
+
+/* Keep native dialog focus and dismissal. Only the painted surface exits. */
+.feature-dialog {
+  opacity: 0;
+  transform: var(--dialog-offset, translateY(17px) scale(.977));
+  transition: opacity var(--motion-base) var(--motion-exit), transform var(--motion-base) var(--motion-exit),
+    display var(--motion-base) allow-discrete, overlay var(--motion-base) allow-discrete;
+}
+.feature-dialog[open] {
+  opacity: 1;
+  transform: none;
+  transition: opacity var(--motion-slow) var(--motion-enter), transform var(--motion-slow) var(--motion-slide),
+    display var(--motion-slow) allow-discrete, overlay var(--motion-slow) allow-discrete;
+}
+.feature-dialog:not([open]), .feature-dialog:not([open])::backdrop { pointer-events: none; }
+.feature-dialog::backdrop {
+  background-color: rgb(var(--shade-rgb) / 0);
+  transition: background-color var(--motion-slow) var(--motion-enter), display var(--motion-slow) allow-discrete, overlay var(--motion-slow) allow-discrete;
+}
+.feature-dialog[open]::backdrop { background-color: var(--backdrop-bg); }
+@starting-style {
+  .feature-dialog[open] { opacity: 0; transform: var(--dialog-offset, translateY(17px) scale(.977)); }
+  .feature-dialog[open]::backdrop { background-color: rgb(var(--shade-rgb) / 0); }
+}
+
+.motion-presence { display: contents; }
+.motion-presence[data-state="leaving"] > * { pointer-events: none; }
+.motion-presence :is(.context-panel,.panel-scrim,.toast) { animation: none; }
+
+.core-switch, .mode-switch { position: relative; isolation: isolate; }
+.mode-switch { display: inline-grid; grid-template-columns: repeat(2,minmax(0,1fr)); align-self: flex-start; }
+.core-switch::before, .mode-switch::before {
+  content: '';
+  position: absolute;
+  z-index: -1;
+  --switch-gap: calc(var(--space-1) / 2);
+  inset: var(--switch-gap) auto var(--switch-gap) var(--switch-gap);
+  inline-size: calc((100% - 3 * var(--switch-gap)) / 2);
+  border-radius: var(--radius-xs);
+  background: var(--surface);
+  box-shadow: var(--shadow-popover);
+  transform: translateX(0);
+  transition: transform var(--motion-slow) var(--motion-slide), background-color var(--motion-base) var(--motion-enter);
+}
+.core-switch[data-active="work"]::before, .mode-switch[data-active="build"]::before { transform: translateX(calc(100% + var(--switch-gap))); }
+.core-switch button.active, .mode-switch button.active { background: transparent; box-shadow: none; }
+
+.main-stage[data-core="daily"] { --workspace-shift: -12px; }
+.main-stage[data-core="work"] { --workspace-shift: 12px; }
+.work-area {
+  animation: workspace-arrive var(--motion-slow) var(--motion-enter) both;
+}
+@keyframes workspace-arrive {
+  from { opacity: .12; transform: translate(var(--workspace-shift,0), 5px); }
+  to { opacity: 1; transform: none; }
+}
+.view-enter, .welcome-spaces, .welcome-language, .welcome-help {
+  animation: page-arrive var(--motion-slow) var(--motion-enter) both;
+}
+@keyframes page-arrive {
+  from { opacity: 0; transform: translateY(9px); }
+  to { opacity: 1; transform: none; }
+}
+.preferences-content.view-enter { animation: preferences-arrive var(--motion-fast) ease-out both; }
+.plugin-page-enter { animation: plugin-page-arrive var(--motion-fast) ease-out both; }
+.plugin-tab { transition: background-color var(--motion-fast) ease-out, color var(--motion-fast) ease-out, border-color var(--motion-fast) ease-out; }
+@keyframes plugin-page-arrive {
+  from { opacity: .65; transform: translateY(3px); }
+  to { opacity: 1; transform: none; }
+}
+@keyframes preferences-arrive {
+  from { opacity: .84; }
+  to { opacity: 1; }
+}
+@keyframes selection-arrive {
+  from { opacity: .5; transform: scale(.86); }
+  to { opacity: 1; transform: none; }
+}
+.todo-dock { animation: inspector-arrive var(--motion-slow) var(--motion-enter) both; }
+@keyframes inspector-arrive {
+  from { opacity: 0; transform: translateX(15px); }
+  to { opacity: 1; transform: none; }
+}
+
+.message-enter, .live-message {
+  animation: reply-arrive var(--motion-slow) var(--motion-enter) both;
+}
+.message-enter.assistant { animation-delay: 55ms; }
+@keyframes reply-arrive {
+  from { opacity: 0; transform: translateY(12px) scale(.995); }
+  to { opacity: 1; transform: none; }
+}
+.live-message .message-avatar { animation: selection-arrive var(--motion-slow) var(--motion-enter) both; }
+/* Three dots: settle in a row, spin, land in a row, hop back and forth, spin again. */
+.thinking-dots { animation: thinking-spin 4.2s ease-in-out infinite; }
+.thinking-dots i:nth-child(1) { animation: thinking-hop-1 4.2s ease-in-out infinite; }
+.thinking-dots i:nth-child(2) { animation: thinking-hop-2 4.2s ease-in-out infinite; }
+.thinking-dots i:nth-child(3) { animation: thinking-hop-3 4.2s ease-in-out infinite; }
+@keyframes thinking-spin {
+  0%, 12% { rotate: 0deg; }
+  36%, 80% { rotate: 360deg; }
+  100% { rotate: 720deg; }
+}
+@keyframes thinking-hop-1 {
+  0%, 48%, 55%, 66%, 73%, 100% { translate: 0 0; }
+  51.5% { translate: 0 -4px; }
+  69.5% { translate: 0 -4px; }
+}
+@keyframes thinking-hop-2 {
+  0%, 52%, 59%, 63%, 70%, 100% { translate: 0 0; }
+  55.5% { translate: 0 -4px; }
+  66.5% { translate: 0 -4px; }
+}
+@keyframes thinking-hop-3 {
+  0%, 56%, 63%, 100% { translate: 0 0; }
+  59.5% { translate: 0 -4px; }
+}
+.status-shimmer { animation: status-shimmer 1.8s linear infinite; }
+@keyframes status-shimmer {
+  from { background-position: -40% 50%; }
+  to { background-position: 140% 50%; }
+}
+.send-group .send-button { animation: send-arrive var(--motion-slow) var(--motion-slide) both; }
+@keyframes send-arrive {
+  from { opacity: .55; transform: scale(.78); }
+  to { opacity: 1; transform: none; }
+}
+
+:is(.button,.btn,.icon-button,.iconbtn,.footer-link,.session-row,.preftab,.file-row,.history-result,.subtle-link,.composer-tool,.mode-switch button,.theme-option-body) {
+  transition: background-color var(--motion-base) var(--motion-enter), color var(--motion-fast) var(--motion-enter),
+    border-color var(--motion-base) var(--motion-enter), box-shadow var(--motion-base) var(--motion-enter), transform var(--motion-base) var(--motion-enter);
+}
+
+.preference-switch input {
+  transition: background-color var(--motion-base) var(--motion-enter), border-color var(--motion-base) var(--motion-enter), color var(--motion-base) var(--motion-enter);
+}
+.preference-switch input::after { transition: transform var(--motion-base) var(--motion-slide); }
+.theme-option-body::after { transition: background-color var(--motion-base) var(--motion-enter), border-color var(--motion-base) var(--motion-enter); }
+@media (prefers-reduced-motion: no-preference) {
+  :root:not([data-motion="off"]) :is(.button,.btn,.icon-button,.iconbtn,.send-button):not(:disabled):active {
+    transform: translateY(1px);
+  }
+}
+.feature-dialog :is(.button,.btn,.icon-button,.iconbtn,.preftab) {
+  transition: background-color var(--motion-fast) ease-out, color var(--motion-fast) ease-out, border-color var(--motion-fast) ease-out;
+}
+.feature-dialog:is([data-layout="preferences"], [data-layout="plugins"], .command-palette) {
+  --dialog-offset: none;
+  transition-duration: var(--motion-fast);
+}
+.feature-dialog:is([data-layout="preferences"], [data-layout="plugins"], .command-palette)::backdrop {
+  transition-duration: var(--motion-fast);
+}
+@media (hover: hover) and (prefers-reduced-motion: no-preference) {
+  :root:not([data-motion="off"]) .theme-option:hover .theme-option-body { transform: translateY(-2px); }
+}
+.app-frame, .main-stage, .sidebar, .topbar, .composer, .todo-dock, .prefpage {
+  transition: background-color var(--motion-slow) var(--motion-enter), border-color var(--motion-base) var(--motion-enter), box-shadow var(--motion-base) var(--motion-enter);
+}
+.file-folder > summary > svg:first-child { transition: transform var(--motion-slow) var(--motion-enter); }
+.todo-menu[open] .todo-menu-items { animation: page-arrive var(--motion-slow) var(--motion-enter); }
+.loading-dot { animation: selection-arrive var(--motion-loop) ease-in-out infinite alternate; }
+@supports selector(details::details-content) {
+  :is(.file-folder,.file-review,.diff-full,.personal-section,.word-send)::details-content {
+    opacity: 0; overflow: clip; block-size: 0; interpolate-size: allow-keywords;
+    transition: block-size var(--motion-slow) var(--motion-enter), opacity var(--motion-base) var(--motion-enter), content-visibility var(--motion-slow) allow-discrete;
+  }
+  :is(.file-folder,.file-review,.diff-full,.personal-section,.word-send)[open]::details-content {
+    opacity: 1; block-size: auto;
+  }
+}
+@media (max-width: 780px) {
+  .sidebar { transition: transform var(--motion-slow) var(--motion-enter), background-color var(--motion-base) var(--motion-enter); }
+  .mobile-scrim {
+    opacity: 0; visibility: hidden; pointer-events: none;
+    transition: opacity var(--motion-slow) var(--motion-enter), visibility var(--motion-slow) allow-discrete;
+  }
+  .nav-open .mobile-scrim { opacity: 1; visibility: visible; pointer-events: auto; }
+}
+
+/* Attachment, selection and context chips above the composer. */
+.connection-item {
+  transition: border-color var(--motion-fast) var(--motion-enter), background-color var(--motion-fast) var(--motion-enter);
+  animation: page-arrive var(--motion-base) var(--motion-enter) both;
+}
+:is(.attachment-chip, .selection-chips button, .context-chips button) {
+  transition: background-color var(--motion-fast) var(--motion-enter), border-color var(--motion-fast) var(--motion-enter), transform var(--motion-base) var(--motion-enter);
+  animation: chip-arrive var(--motion-base) var(--motion-enter) both;
+}
+@keyframes chip-arrive {
+  from { opacity: 0; transform: scale(.94); }
+  to { opacity: 1; transform: none; }
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  :root:not([data-motion="off"]) :is(.attachment-chip button, .selection-chips button, .context-chips button):not(:disabled):active {
+    transform: translateY(1px);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *, *::before, *::after, details::details-content, .feature-dialog::backdrop {
+    animation: none !important; transition: none !important; scroll-behavior: auto !important;
+  }
+  .status-shimmer { color: var(--muted); background: none; -webkit-text-fill-color: currentColor; }
+}
+:root[data-motion="off"] :is(*,*::before,*::after), :root[data-motion="off"] details::details-content,
+:root[data-motion="off"] .feature-dialog::backdrop {
+  animation: none !important; transition: none !important; scroll-behavior: auto !important;
+}
+:root[data-motion="off"] .status-shimmer { color: var(--muted); background: none; -webkit-text-fill-color: currentColor; }
