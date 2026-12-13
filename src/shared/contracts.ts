@@ -185,6 +185,7 @@ export interface WorkspaceBoot {
   desktopShortcuts?: DesktopShortcutProfile;
   modelKeyStorage: boolean;
   syncRevision: number;
+  pluginRevision?: string;
   editRecovery?: string[];
 }
 export interface WorkspaceSnapshot {

@@ -43,7 +43,7 @@ const statusLabels: Record<string, string> = {
 
 const sourceKeys: Record<PermissionSource, string> = {
   builtin: 'runtimeDefault', user: 'permSourceUser', project: 'permSourceProject',
-  session: 'permSourceSession', migrated: 'permSourceMigrated',
+  session: 'permSourceSession', migrated: 'permSourceMigrated', plugin: 'runtimeKind.approval',
 };
 const sourceLabels: Record<PermissionSource, string> = {
   builtin: '内置默认',
@@ -51,6 +51,7 @@ const sourceLabels: Record<PermissionSource, string> = {
   project: '项目策略',
   session: '本会话临时',
   migrated: '旧授权迁移',
+  plugin: '审批策略插件',
 };
 
 const decisionKeys: Record<PermissionDecision, string> = {

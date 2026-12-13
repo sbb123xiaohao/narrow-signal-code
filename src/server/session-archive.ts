@@ -83,7 +83,7 @@ function snapshot(store: Store, project: Project, core: Core, id: string): Snaps
   return {
     format, version: 1, core,
     title: (session.title.trim() || project.name.trim() || 'Narrow Signal').slice(0, 150),
-    messages: store.history(id).map(m => ({
+    messages: store.history(id, true, false, true).map(m => ({
       origin: m.origin || m.id, role: m.role, text: m.text, created: m.created, parts: m.parts,
       input: m.input, output: m.output, cost: m.cost, model: m.model, duration: m.duration, contextUsage: m.contextUsage, cache:m.cache,
     })),

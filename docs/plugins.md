@@ -206,22 +206,92 @@ NODE
 
 ## 功能组件
 
-在 **设置 → 功能组件** 为当前项目和核心分别选择实现，保存后生效。每项均可选 **内置默认**，也可一次恢复全部默认。插件更新、停用或卸载会撤销对应选择。插件管理中的 **功能组件示例** 可起草完整清单。
+日常与工作各自管理组件，工作空间还按项目保存选择。可混用多个插件，或者只替换一项。未选的组件继续使用内置实现。更新、停用或移除插件会清除它的组件选择。重新启用后，按需重新选择。**全部恢复默认** 会同时解除本项目中自定义服务的绑定。
+
+### 在软件内试用
+
+1. 打开 **设置 → 功能组件 → 管理插件 → 插件示例 → 功能组件示例**，查看清单，保存并启用。
+2. 在侧栏 **更多 → 提纲助手** 每行输入一个要点，点 **整理为提纲**，再点 **加入输入框**。新页面随插件启用出现，不需要改动宿主代码。
+3. 回到 **设置 → 功能组件**，只将 **工作台主视图** 选为示例插件并保存。阅读视图会显示当前对话，原有输入框仍然可用。点 **查看内置对话** 可暂时返回，从 **更多** 可再次进入。
+4. 想测试 Agent 循环，可导入 [写作台](examples/writing-desk.json) 并启用，单独选择它的 **Agent 循环**。发送 `/统计 你 好` 会在本地得到 3。把 **插件服务 · count** 也选为写作台后，服务会忽略空白，同一请求得到 2。其他消息继续调用当前模型。
+
+### 清单与服务
+
+在插件清单的顶层 `runtime` 声明所需组件。下例是一段可放进 `runtime` 的配置。
 
 ```json
 {
-  "model": { "path": "/chat/completions", "modelsPath": "/models", "response": "json" },
-  "tools": { "code": "return {tool: args.tool, result: run()};" },
-  "session": { "order": "title", "historyTurns": 20 },
-  "storage": { "images": "binary" },
-  "scheduler": { "order": "manual-first" }
+  "service:trim": { "code": "return args.trim();" },
+  "sessionLog": {
+    "uses": ["trim"],
+    "code": "if (args.phase === 'append') return {body:args.message.text}; return services.trim ? services.trim(args.entry.body) : args.entry.body;"
+  },
+  "approval": { "code": "return args.operation === 'command' ? 'ask' : args.decision;" },
+  "agentLoop": {
+    "maxSteps": 2,
+    "code": "if (!args.step) return {action:'model'}; if (args.previous.receipts.some(r => r.status === 'done')) return {action:'model',instruction:'向用户总结工具结果'}; return {action:'stop'};"
+  }
 }
 ```
 
-将所需条目放在插件清单的顶层 `runtime`。每个条目可由不同插件提供。
+脚本组件的 `code` 是同步 JavaScript 函数体。每次在独立 QuickJS 环境运行，以 `args` 接收输入，返回 JSON 值。每段代码最多 12,000 字符，单次执行限制为 300 毫秒和 24 MiB。宿主负责网络请求、存储、授权与取消。需要跨步保存数据时使用 Agent 循环的 `state`。
 
-- **模型接入** 使用已配置的 OpenAI 兼容服务和密钥。路径相对于当前服务地址，`response` 可选 `stream` 或 `json`。聊天、AI 起草、模型发现和定时消息分别接入对应适配器。
-- **工具执行** 替换本地 QuickJS 工具的执行函数。它可读取 `args.plugin`、`args.tool`、`args.input` 和已审批的 `project.files`，也可以通过 `run()` 执行原工具并包装结果。请求保持原有审批流程，待审批请求会绑定执行器版本。命令、Node、MCP 和 OpenClaw 使用各自的执行路径。
+用 `service:名称` 提供新的纯逻辑服务。名称以小写字母开头，可包含小写字母、数字、连字符，最长 48 字符。设置页自动列出启用插件提供的服务。使用方在带有 `code` 的组件上用 `uses` 声明最多 8 个不同名称，通过 `services.trim(value)` 之类的调用取得结果。服务与调用方共享当次执行限制。服务自身只声明 `code`，不再嵌套依赖。未绑定的函数为 `undefined`，使用方应提供默认行为或明确报错。替换服务会使依赖它的旧工具执行或沙箱审批失效。
+
+### Agent 循环
+
+`runtime.agentLoop` 控制日常和工作空间中一次交互的步骤。默认上限为 4 步，`maxSteps` 可设为 1 至 8。每步接收从 0 开始的 `step`、`maxSteps`、原始 `text`、`mode`、模型名 `model`、选中的插件 ID 列表 `plugins` 和可用工具说明 `tools`。初始 `state` 与 `previous` 为 `null`，之后可读取上一步返回的 `state`、`previous.text` 和 `previous.receipts`。
+
+| 返回值 | 行为 |
+| --- | --- |
+| `{"action":"model","instruction":"核对上一步结果"}` | 调用当前模型。可选的附加指令仅作用于这一步。 |
+| `{"action":"tools","calls":[{"plugin":"text-stats","tool":"count","args":{"text":"示例"}}]}` | 请求本轮已选工具，单步最多 4 个，可附带 `text`。 |
+| `{"action":"reply","text":"已完成"}` | 直接生成回复，可用于本地处理。 |
+| `{"action":"stop"}` | 在至少完成一步后结束。 |
+
+每一步均可额外返回 `state`。一轮只保存一条用户输入。自动执行的工具结果可传给下一步。遇到需审核的工具、计划或文件改动时，宿主结束本轮并显示审核入口。用户处理后可继续对话。选择多步循环可能增加模型调用次数和费用。
+
+### 模型、工具和审批
+
+- **模型接入** `runtime.model` 支持 `path`、`modelsPath` 和 `response`（`stream` 或 `json`）。路径相对已配置的服务地址。带 `code` 时可用 `protocol` 指定 `compatible`（默认）、`anthropic` 或 `opencode`。其他协议沿用内置处理。聊天、AI 起草、模型发现、定时消息会调用适用的适配器。宿主管理地址和认证，插件可读取发送给模型的上下文。
+- **工具执行** `runtime.tools` 在 QuickJS 中执行。默认接管 `quickjs` 工具，可通过 `targets` 列表指定 `quickjs`、`node`、`mcp`、`openclaw`、`checks` 和 `search`。可读取 `args.target`、`args.plugin`、`args.tool`、`args.input` 和已批准的 `project.files`。只有 `quickjs` 提供 `run()` 来执行原工具。接管其他类型时，插件直接返回结果，原执行路径不会运行。用户选中的工具、参数校验和审批仍然生效。审批卡片和结果会注明执行器。
+- **审批策略** `runtime.approval` 接收 `core`、审批模式 `mode`、当前决定 `decision` 和操作类型 `operation`。工具和指令（`tool`、`command`）还有 `plugin`、`tool`、`input`、`target`、`lowRisk`，文件写入（`edit`）有 `paths`。返回 `allow` 沿用用户授权，`ask` 要求确认，`deny` 拒绝操作。已经拒绝的操作直接拦截。插件无法跳过用户要求的手动确认。
+- **命令沙箱** 工作空间的 `runtime.sandbox` 声明 `description` 和 `code`，实现离线虚拟指令。输入包含 `program`、`argv`、`timeoutMs`、项目文本快照 `files`（路径到文本）和是否有省略 `omitted`。返回形如 `{"code":0,"stdout":"完成","changes":[{"path":"README.md","content":"新内容"}]}`。可选 `stderr`。成功时可对快照已有文件提出最多 40 项改动，交给常规文件审批。插件脚本没有系统 Shell 权限。恢复默认可使用现有原生隔离后端。
+
+审批卡片中的 **本会话允许** 和 **始终允许** 绑定到当前工具执行器与所用服务的版本。更换执行器、切换依赖或恢复原工具后，这份授权不再适用。对原工具目标的拒绝规则在替换后仍生效。
+
+模型脚本按 `args.phase` 分派，以下示例适用于返回 `answer` 字段的服务。将代码作为字符串写入 `runtime.model.code`。
+
+```js
+if (args.phase === 'models') return args.body.names
+if (args.phase === 'request') {
+  return {body: {model: args.model, system: args.system, messages: args.inputs, stream: args.stream}}
+}
+return {text: args.body.answer, input: args.body.inputTokens, output: args.body.outputTokens}
+```
+
+请求阶段还可直接返回 `{text}` 生成本地结果。响应阶段 `response` 对每个 JSON 对象或 SSE 数据帧各运行一次，`args.format` 为 `json` 或 `sse`。返回的 `text` 会逐段拼接，`input` 和 `output` 为累计用量，可返回 `done: true` 提前结束。
+
+### 添加页面和替换主视图
+
+顶层 `pages` 可声明最多 8 个额外页面，每个页面有唯一 `id`。选中的 `runtime.ui` 负责当前主视图，省略页面 `id`。二者均需 `title`、`html`，可选 `css`、`script` 和 `surface`。默认 `conversation` 占据对话区并保留输入框，`workspace` 占据整页并保留宿主的返回控件。
+
+```json
+{
+  "pages": [{
+    "id": "notes",
+    "title": "便笺",
+    "html": "<textarea></textarea><button>准备草稿</button>",
+    "script": "document.querySelector('button').onclick = () => narrowSignal.proposeDraft(document.querySelector('textarea').value);"
+  }]
+}
+```
+
+页面运行在隔离的 iframe 内。使用 `narrowSignal.onUpdate(listener)` 订阅 `core`、`locale` 和 `dark`，返回值可取消订阅。选中的主视图还会收到当前会话的 `messages`（每项有 `role`、`text`、`created`）、实时回复 `stream` 和忙碌状态 `busy`。显示消息时用 `textContent`。调用 `narrowSignal.proposeDraft(text)` 后，用户点击 **加入输入框** 才会写入草稿。页面关闭后宿主销毁页面和通信通道。页面需要持久保存的内容应在关闭前交给用户。
+
+### 会话、存储与调度
+
+- **会话日志** `runtime.sessionLog` 在记录新消息时先收到 `phase: "append"` 和 `message`，附件仅含名称与类型。返回自定义 JSON 记录后，宿主用 `phase: "read"` 和 `entry` 得到回放文本，在同一事务保存两者。当前版本的回放用于显示对话和模型历史。切换插件时，缺少匹配版本的消息显示原文。同步、导出保留原文，清空会话会一并清除对应日志。
 - **会话策略** `order` 可用 `recent` 或 `title`。`historyTurns` 为发送给模型的最大历史轮数，范围 0 至 1000。已保存的会话内容仍可查看和导出。
 - **附件存储** 新图片可用 `inline` 保存为内嵌 JSON，也可用 `binary` 写入独立的 SQLite BLOB。两种格式可以混用，切换和恢复默认后都可读取。主数据库和事务由宿主管理。
 - **调度** 当前项目就绪队列可用 `due`、`manual-first` 或 `newest-first`。时间、重复周期及防重复执行由宿主管理。
@@ -230,7 +300,7 @@ NODE
 
 ## 清单
 
-每个 JSON 文件声明一个插件，可提供工具、主题和技能。默认情况下，工具的 `code` 字段是同步 JavaScript 函数体，函数以 `args` 接收参数，以 `project.files` 接收 `{ path, text }` 形式的选中文本。JavaScript 在本机 QuickJS WebAssembly 中执行，输入输出通过 JSON 传递。可用纯 JavaScript 做文本和数据处理。文件以只读快照提供。需要真实文件、网络、命令或环境变量能力时，使用下面的 Node 运行时。
+每个 JSON 文件声明一个插件，可提供工具、功能组件、页面、主题和技能。只提供组件或页面时填 `"tools": []`。默认情况下，工具的 `code` 字段是同步 JavaScript 函数体，函数以 `args` 接收参数，以 `project.files` 接收 `{ path, text }` 形式的选中文本。JavaScript 在本机 QuickJS WebAssembly 中执行，输入输出通过 JSON 传递。可用纯 JavaScript 做文本和数据处理。文件以只读快照提供。需要真实文件、网络、命令或环境变量能力时，使用下面的 Node 运行时。
 
 ```json
 {

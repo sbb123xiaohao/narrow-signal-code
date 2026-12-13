@@ -1,0 +1,198 @@
+name: Native validation
+on:
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  desktop:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04, windows-2025, macos-15]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-node@v5
+        with:
+          node-version: '24'
+          cache: npm
+      - run: npm ci
+      - run: npm run typecheck
+      - name: Set up the Windows sandbox compiler
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          choco install zig --version=0.14.1 --yes --no-progress
+          if ($LASTEXITCODE -ne 0) { throw 'Zig installation failed' }
+          "NUVORA_ZIG=$(Get-Command zig.exe -ErrorAction Stop | Select-Object -ExpandProperty Source)" |
+            Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
+      - run: npm run build
+      - run: npm test
+      - name: Verify the native command sandbox
+        if: runner.os == 'Windows' || runner.os == 'macOS'
+        run: node tests/platform-sandbox.mjs
+      - run: npm run test:titlebar
+      - run: npm run test:desktop
+      - name: Build and test the Windows installer
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $nsis = Join-Path ${env:ProgramFiles(x86)} 'NSIS/makensis.exe'
+          if (!(Test-Path $nsis)) {
+            choco install nsis --yes --no-progress
+            if ($LASTEXITCODE -ne 0) { throw 'NSIS installation failed' }
+          }
+          $env:NUVORA_MAKENSIS = $nsis
+          node scripts/package-windows.mjs
+          if ($LASTEXITCODE -ne 0) { throw 'Setup build failed' }
+          $version = (Get-Content package.json -Raw | ConvertFrom-Json).version
+          $setup = (Resolve-Path "release/narrow-signal-code-$version-windows-x64-setup.exe").Path
+          $registration = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall\c6ae03d5-1508-5046-bd1e-d105074e41b3'
+          $program = Join-Path $env:LOCALAPPDATA 'Narrow Signal Installer Tests/自定义目录/Narrow Signal'
+          $desktopShortcut = Join-Path ([Environment]::GetFolderPath('Desktop')) 'Narrow Signal Code.lnk'
+          $startShortcut = Join-Path ([Environment]::GetFolderPath('Programs')) 'Narrow Signal Code.lnk'
+          $workspace = Join-Path $env:USERPROFILE '.nuvora-code'
+          $sample = Join-Path $workspace 'installer-test.txt'
+          if ((Test-Path $registration) -or (Test-Path $workspace)) { throw 'Expected a fresh Windows runner' }
+          function Invoke-Setup($file, $expectedExit, $target = $null) {
+            $arguments = '/S'
+            if ($target) { $arguments += " /D=$target" }
+            $process = Start-Process -FilePath $file -ArgumentList $arguments -Wait -PassThru -WindowStyle Hidden
+            if ($process.ExitCode -ne $expectedExit) { throw "Setup returned $($process.ExitCode), expected $expectedExit" }
+          }
+          New-Item -ItemType Directory $workspace | Out-Null
+          Set-Content -Path $sample -Value 'retained data' -NoNewline
+          ./tests/windows-installer-ui.ps1 -Setup $setup -InstallDirectory $program
+          if (!(Test-Path (Join-Path $program 'Narrow Signal Code.exe'))) { throw 'No installed executable' }
+          if ((Get-ItemPropertyValue $registration InstallLocation) -ne $program) { throw 'Custom location was ignored' }
+          foreach ($shortcut in @($desktopShortcut, $startShortcut)) {
+            if (!(Test-Path $shortcut)) { throw "Missing shortcut: $shortcut" }
+            $target = (New-Object -ComObject WScript.Shell).CreateShortcut($shortcut).TargetPath
+            if ($target -ne (Join-Path $program 'Narrow Signal Code.exe')) { throw "Wrong shortcut target: $target" }
+          }
+          if ((Get-ItemPropertyValue $registration DisplayVersion) -ne $version) { throw 'Wrong installed version' }
+          Set-ItemProperty $registration DisplayVersion '0.0.0'
+          $start = New-Object Diagnostics.ProcessStartInfo
+          $start.FileName = Join-Path $program 'Narrow Signal Code.exe'
+          $start.Arguments = '--no-warnings -e "setInterval(() => {}, 1000)"'
+          $start.UseShellExecute = $false
+          $start.CreateNoWindow = $true
+          $start.EnvironmentVariables['ELECTRON_RUN_AS_NODE'] = '1'
+          $runningApp = [Diagnostics.Process]::Start($start)
+          try {
+            if ($runningApp.WaitForExit(800)) { throw "Running-app fixture exited with $($runningApp.ExitCode)" }
+            Invoke-Setup $setup 1602
+            if ((Get-ItemPropertyValue $registration DisplayVersion) -ne '0.0.0') { throw 'Blocked upgrade changed the registration' }
+          } finally {
+            if (!$runningApp.HasExited) { $runningApp.Kill(); $runningApp.WaitForExit() }
+            $runningApp.Dispose()
+          }
+          Invoke-Setup $setup 0
+          if ((Get-ItemPropertyValue $registration DisplayVersion) -ne $version) { throw 'Upgrade did not register the new version' }
+          Invoke-Setup $setup 1638
+          Set-ItemProperty $registration DisplayVersion '9999.0.0'
+          Invoke-Setup $setup 1638
+          if ((Get-ItemPropertyValue $registration DisplayVersion) -ne '9999.0.0') { throw 'Unexpected downgrade' }
+          Invoke-Setup (Join-Path $program 'Uninstall Narrow Signal Code.exe') 0
+          if ((Test-Path $registration) -or (Test-Path $program)) { throw 'Uninstall did not remove the program' }
+          if ((Test-Path $desktopShortcut) -or (Test-Path $startShortcut)) { throw 'Uninstall did not remove shortcuts' }
+          if ((Get-Content $sample -Raw) -ne 'retained data') { throw 'The user data changed' }
+
+          # A stale record left by a missing old installation must not block a fresh install.
+          New-Item -Path $registration -Force | Out-Null
+          Set-ItemProperty $registration InstallLocation (Join-Path $env:LOCALAPPDATA 'Missing Narrow Signal Program')
+          Set-ItemProperty $registration DisplayVersion $version
+          Invoke-Setup $setup 0 $program
+          if ((Get-ItemPropertyValue $registration InstallLocation) -ne $program) { throw 'Repair did not replace the stale record' }
+
+          # Invalid cleanup state is left available for recovery when uninstalling with data retention.
+          $journal = Join-Path $env:LOCALAPPDATA 'Narrow Signal Setup/data-reset.json'
+          New-Item -ItemType Directory -Path (Split-Path $journal) -Force | Out-Null
+          Set-Content -LiteralPath $journal -Value 'invalid recovery fixture' -NoNewline
+          try {
+            Invoke-Setup (Join-Path $program 'Uninstall Narrow Signal Code.exe') 0
+            if ((Test-Path $program) -or (Test-Path $registration)) { throw 'Keep-data uninstall failed after a cleanup error' }
+            if ((Get-Content $sample -Raw) -ne 'retained data' -or (Get-Content $journal -Raw) -ne 'invalid recovery fixture') {
+              throw 'Keep-data uninstall modified a recovery fixture or personal data'
+            }
+          } finally {
+            Remove-Item -LiteralPath $journal -ErrorAction SilentlyContinue
+          }
+          Remove-Item -LiteralPath $sample
+          Remove-Item -LiteralPath $workspace
+          ./tests/windows-cleanup-probe.ps1 -Setup $setup -InstallDirectory $program
+      - uses: actions/upload-artifact@v4
+        if: runner.os == 'Windows'
+        with:
+          name: windows-x64-installer
+          if-no-files-found: error
+          path: release/*-windows-x64-setup.exe
+  android:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '8.11.1'
+      - name: Install Android SDK
+        run: sdkmanager 'platforms;android-35' 'build-tools;35.0.0' 'emulator' 'system-images;android-35;google_apis;x86_64'
+      - name: Build debug APK and unsigned release bundle
+        working-directory: mobile/android
+        run: gradle :app:assembleDebug :app:bundleRelease
+      - name: Install and launch on Android emulator
+        run: |
+          test -e /dev/kvm
+          sudo chmod 666 /dev/kvm
+          printf 'no\n' | avdmanager create avd -n nuvoraPhone -k 'system-images;android-35;google_apis;x86_64'
+          "$ANDROID_HOME/emulator/emulator" -avd nuvoraPhone -no-window -gpu swiftshader_indirect -no-audio -no-snapshot > "$RUNNER_TEMP/nuvora-emulator.log" 2>&1 &
+          emulator_pid=$!
+          trap 'adb emu kill || kill "$emulator_pid" || true' EXIT
+          timeout 240 bash -c 'adb wait-for-device && until test "$(adb shell getprop sys.boot_completed | tr -d "\r")" = 1; do sleep 2; done'
+          adb install mobile/android/app/build/outputs/apk/debug/app-debug.apk
+          adb shell am start -W -n dev.nuvora.code.mobile/.MainActivity
+          adb shell pidof dev.nuvora.code.mobile
+      - uses: actions/upload-artifact@v4
+        with:
+          name: android-build
+          if-no-files-found: error
+          path: |
+            mobile/android/app/build/outputs/apk/debug/*.apk
+            mobile/android/app/build/outputs/bundle/release/*.aab
+  ios:
+    runs-on: macos-15
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v5
+      - name: Build iOS simulator app
+        run: |
+          xcodebuild -project mobile/ios/NuvoraMobile.xcodeproj -scheme NuvoraMobile \
+            -destination 'generic/platform=iOS Simulator' -derivedDataPath "$RUNNER_TEMP/nuvora-ios" \
+            CODE_SIGNING_ALLOWED=NO build
+      - name: Install and launch on simulator
+        run: |
+          device="$(xcrun simctl list devices iOS available -j | python3 -c '
+          import json,sys
+          groups=json.load(sys.stdin)["devices"]
+          for key in sorted(groups,reverse=True):
+              phone=next((item["udid"] for item in groups[key] if item["name"].startswith("iPhone")), None)
+              if phone:
+                  print(phone)
+                  break')"
+          test -n "$device"
+          xcrun simctl boot "$device"
+          xcrun simctl bootstatus "$device" -b
+          xcrun simctl install "$device" "$RUNNER_TEMP/nuvora-ios/Build/Products/Debug-iphonesimulator/NuvoraMobile.app"
+          xcrun simctl launch "$device" dev.nuvora.code.mobile
+          mkdir -p "$RUNNER_TEMP/nuvora-artifacts"
+          ditto -c -k --keepParent "$RUNNER_TEMP/nuvora-ios/Build/Products/Debug-iphonesimulator/NuvoraMobile.app" "$RUNNER_TEMP/nuvora-artifacts/NuvoraMobile-simulator.zip"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ios-simulator-build
+          if-no-files-found: error
+          path: ${{ runner.temp }}/nuvora-artifacts/NuvoraMobile-simulator.zip

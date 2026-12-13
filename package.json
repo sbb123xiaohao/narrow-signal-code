@@ -1,8 +1,8 @@
 {
   "name": "narrow-signal-code",
   "productName": "Narrow Signal",
-  "version": "1.0.2",
-  "nuvoraWorkspaceSchema": 10,
+  "version": "1.0.3",
+  "nuvoraWorkspaceSchema": 11,
   "description": "A local-first coding workspace with reviewable edits",
   "type": "module",
   "private": true,

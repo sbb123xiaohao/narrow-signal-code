@@ -1,5 +1,6 @@
 import { pluginLabels } from '../shared/plugin-labels.js';
-import { runtimeKinds } from '../shared/runtime-components.js';
+import { availableRuntimeKinds } from '../shared/runtime-components.js';
+import { runtimeLabel } from './runtime-settings.js';
 import { err, lang, t } from './i18n.js';
 import { E, api, btn, daily, dialog, downloadBlob, icon, modal, opts, titlebar, toast } from './ui.js';
 import { getOver, provider, workspace } from './state.js';
@@ -22,7 +23,7 @@ let managerRun = 0;
 let managerProject = '';
 
 export function runtimeCapabilities(plugin: PluginManifest) {
-  return runtimeKinds.filter(kind => plugin.runtime?.[kind]).map(kind => t('runtimeKind.' + kind)).join(' · ');
+  return availableRuntimeKinds([plugin]).filter(kind => plugin.runtime?.[kind]).map(runtimeLabel).join(' · ');
 }
 
 function localRow(row: InstalledPlugin) {
@@ -39,6 +40,7 @@ function localRow(row: InstalledPlugin) {
     ${plugin.description?'<p>'+E(plugin.description)+'</p>':''}
     ${plugin.skills?.length?'<p class="plugin-meta">'+E(t('skills'))+' · '+E(plugin.skills.map(skill=>skill.name).join(' · '))+'</p>':''}
     ${plugin.runtime ? `<p class="plugin-meta">${E(t('runtimeComponents'))} · ${E(runtimeCapabilities(plugin))}</p>` : ''}
+    ${plugin.pages ? `<p class="plugin-meta">${E(t('pluginPages'))} · ${E(plugin.pages.map(page => page.title).join(' · '))}</p>` : ''}
     ${plugin.customization ? `<p class="plugin-meta">${E(t(components.length ? 'customComponentCapability' : 'customCapability'))}</p>` : ''}
     ${components.length ? `<p class="plugin-meta">${E(components.map(name => t('component.' + name)).join(' · '))}</p>` : ''}
     <div class="plugin-meta">${plugin.modes.filter(mode=>coreModes().includes(mode)).map(mode=>E(t(mode))).join(' · ')}${nodeTools.length?' · '+E(t('nodeRuntime'))+(nodePermissions.length?' · '+E(nodePermissions.map(permissionLabel).join(' · ')):''):''}${plugin.tools.some(tool=>tool.openClaw)?' · OpenClaw':''}${plugin.tools.some(tool=>tool.mcp)?' · MCP':''}${plugin.tools.some(tool=>tool.openClaw||tool.mcp)?' · '+E(t('executionExternal')):''}</div>
@@ -153,7 +155,7 @@ export function pluginEditor(row?: InstalledPlugin, initial = '') {
       <button class="btn">${t('pluginGenerate')}</button></form>`}
     <form id="plugin-save">
       <label class="field"><span>${t('pluginSource')}</span><textarea name="source" spellcheck="false" rows="14" maxlength="64000" required placeholder="nuvora-plugin-v1 / nuvora-plugin-v2">${E(source)}</textarea></label>
-      ${source.includes('"runtime"')?'<p class="hint">'+E(t('nodeRuntimeWarning'))+'</p>':''}
+      ${/"runtime"\s*:\s*"node"/.test(source)?'<p class="hint">'+E(t('nodeRuntimeWarning'))+'</p>':''}
       <div class="dialogactions">${btn('plugin-list',t('cancel'),'','btn')}<button class="btn primary">${icon('check',15)} ${t('save')}</button></div></form></div>`,true);
   editor = {id: row?.manifest.id ?? '', revision: row?.revision ?? '', dialog: document.getElementById('plugin-save')!};
 }
@@ -168,6 +170,7 @@ export async function reviewImportedPlugin(source: string, current: () => boolea
     <h3>${E(manifest.name)} <small>${E(manifest.version)}</small></h3><p>${E(manifest.description)}</p>
     <p class="plugin-meta">${E(manifest.modes.map(mode => t(mode)).join(' · '))}</p>
     ${manifest.runtime ? `<p>${E(t('runtimeComponents'))} · ${E(runtimeCapabilities(manifest))}</p>` : ''}
+    ${manifest.pages ? `<p>${E(t('pluginPages'))} · ${E(manifest.pages.map(page => page.title).join(' · '))}</p>` : ''}
     ${manifest.customization ? `<p>${E(t(manifest.customization.components ? 'customComponentCapability' : 'customCapability'))}</p>` : ''}
     ${manifest.titlebar ? `<p>${E(t('titlebarGrant'))}</p>` : ''}
     ${manifest.theme ? `<p>${E(t('appearance'))}</p>` : ''}
@@ -196,12 +199,57 @@ export async function installImportedPlugin(form: HTMLFormElement) {
 }
 
 export function showRuntimeExample() {
+  const zh = lang().startsWith('zh');
   pluginEditor(undefined, pretty({
-    format:'nuvora-plugin-v1', id:'runtime-example', name:t('runtimeExample'), version:'1.0.0',
+    format:'nuvora-plugin-v1', id:'runtime-example', name:t('runtimeExample'), version:'2.0.0',
     modes:coreModes(), tools:[],
+    pages:[{
+      id:'outline', title:zh?'提纲助手':'Outline', surface:'workspace',
+      html:zh ? '<label>每行写一个要点<textarea rows="7"></textarea></label><button>整理为提纲</button>'
+        : '<label>One idea per line<textarea rows="7"></textarea></label><button>Build outline</button>',
+      css:'main{max-width:42rem;margin:auto;padding:2rem}textarea{display:block;box-sizing:border-box;width:100%;margin:12px 0;padding:12px;border-radius:8px;border:1px solid #8888;resize:vertical}button{border:0;background:#246452;color:white;padding:7px 16px;border-radius:7px;cursor:pointer}',
+      script:`document.querySelector('button').onclick = () => {
+  const lines = document.querySelector('textarea').value.split('\\n').map(line => line.trim()).filter(Boolean);
+  narrowSignal.proposeDraft(lines.map((line, i) => (i+1) + '. ' + line).join('\\n'));
+};`,
+    }],
     runtime:{
       model:{response:'json'},
       tools:{code:"return {tool: args.tool, result: run()};"},
+      agentLoop:{maxSteps:2, code:`if (args.step === 0) return {action:'model'};
+if (args.previous.receipts.some(item => item.status === 'done')) {
+  return {action:'model', instruction:'Summarize the tool results for the user.'};
+}
+return {action:'stop'};`},
+      approval:{code:"return args.operation === 'command' ? 'ask' : args.decision;"},
+      ...(!daily ? {sandbox:{
+        description:'Use program list to list available project files. No arguments.',
+        code:"if (args.program !== 'list') return {code:1, stderr:'Expected list'};\nreturn {code:0, stdout:Object.keys(args.files).join('\\n')};",
+      }} : {}),
+      'service:trim':{code:"return args.trim();"},
+      sessionLog:{uses:['trim'],code:"if (args.phase === 'append') return {at:args.message.created, body:args.message.text};\nreturn services.trim ? services.trim(args.entry.body) : args.entry.body;"},
+      ui:{
+        title:zh?'阅读视图':'Reading view',
+        html:'<section aria-live="polite"></section>',
+        css:'section{max-width:42rem;margin:auto;padding:12px 24px}article{padding:18px 0;white-space:pre-wrap}article+article{border-top:1px solid #8884}strong{display:block;font:600 12px system-ui;color:#448575;margin-bottom:8px}p{margin:0;font:17px/1.85 Georgia,serif}',
+        script:`narrowSignal.onUpdate(({ messages, stream, locale }) => {
+  const zh = locale.startsWith('zh');
+  const rows = [...messages];
+  if (stream) rows.push({role:'assistant', text:stream});
+  const section = document.querySelector('section');
+  section.replaceChildren();
+  if (!rows.length) section.textContent = zh ? '从下方输入框开始对话' : 'Start a conversation below';
+  for (const row of rows) {
+    const article = document.createElement('article');
+    const author = document.createElement('strong');
+    author.textContent = row.role === 'user' ? (zh ? '我' : 'You') : 'AI';
+    const content = document.createElement('p');
+    content.textContent = row.text;
+    article.append(author, content);
+    section.append(article);
+  }
+});`,
+      },
       session:{order:'title',historyTurns:20},
       storage:{images:'binary'},
       scheduler:{order:'manual-first'},
@@ -309,6 +357,7 @@ export function pluginCallView(call: PluginCall) {
   return `<details class="review plugin-call" id="call-${E(call.id)}" ${call.status==='pending'?'open':''}>
      <summary>${icon('skill',16)} <b>${E(call.name)} / ${E(call.tool)}</b><small>${t(state)}</small></summary>
      <div class="plugin-call-details">${call.target?'<p class="plugin-target">'+E(call.target)+'</p>':''}
+       ${call.toolExecutor?'<p class="hint">'+E(t('runtimeToolExecutor'))+' · '+E(call.toolExecutor)+' · QuickJS</p>':''}
        ${call.runtime?'<p class="hint">'+E(t('executionExternal'))+' · '+E(t('externalToolWarning'))+'</p>':''}
        <pre aria-label="${E(t('pluginArguments'))}">${E(pretty(call.args))}</pre>
        ${call.files.length?'<p>'+E(t('context'))+' · '+E(call.files.join(', '))+'</p>':''}

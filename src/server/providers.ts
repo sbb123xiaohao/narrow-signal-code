@@ -1,4 +1,4 @@
-import type { RuntimeComponents } from '../shared/runtime-components.js';
+import { componentObject, type ModelAdapter } from './runtime-components.js';
 import { createHash } from 'node:crypto';
 import { setTimeout as backoff } from 'node:timers/promises';
 import { Problem } from '../shared/contracts.js';
@@ -150,15 +150,25 @@ function providerUrl(p: Provider, path: string) {
   return base + path;
 }
 
-export async function models(p: Provider, key: string, adapter?: RuntimeComponents['model']) {
+export async function models(p: Provider, key: string, adapter?: ModelAdapter) {
   return (await modelCatalog(p, key, adapter)).models;
 }
 
-export async function modelCatalog(p: Provider, key: string, adapter?: RuntimeComponents['model']) {
-  const path = p.kind === 'opencode' ? '/api/model' : p.kind === 'compatible' ? adapter?.modelsPath ?? '/models' : '/models';
+export async function modelCatalog(p: Provider, key: string, adapter?: ModelAdapter) {
+  if (p.kind !== (adapter?.protocol ?? 'compatible')) adapter = undefined;
+  adapter?.assertCurrent?.();
+  const path = adapter?.modelsPath ?? (p.kind === 'opencode' ? '/api/model' : '/models');
   const signal = AbortSignal.timeout(15_000);
   const r = await request(providerUrl(p, path), {headers: headers(p,key), signal});
   const body = await responseJson(r, signal);
+  adapter?.assertCurrent?.();
+  if (adapter?.invoke) {
+    const models = adapter.invoke({ phase: 'models', protocol:p.kind, body }, 512_000);
+    if (!Array.isArray(models) || models.length > 2000 || models.some(id => !modelName(id))) {
+      throw new Problem(422, 'runtime_failed', 'model');
+    }
+    return { models: [...new Set<string>(models)] };
+  }
   if (!Array.isArray(body.data)) throw new Problem(502,'provider_format');
   if(p.kind==='opencode') return {models:['@default',...body.data.filter((v:Json)=>v?.enabled && typeof v.id==='string' && typeof v.providerID==='string').map((v:Json)=>v.providerID+'/'+v.id)]};
   const entries: Json[] = body.data.filter((item:Json)=>typeof item?.id==='string').slice(0,2000);
@@ -221,18 +231,26 @@ function optionalHints(p: Provider, url: string, scope: string, payload: Json, p
 }
 
 export async function generate(p: Provider,key:string,instructions:ModelInstructions,inputs:Input[],onText:(t:string)=>void,signal:AbortSignal,
-  onUsage?:(usage:TokenUsage)=>void,cacheScope=instructionText(instructions), adapter?: RuntimeComponents['model'],
+  onUsage?:(usage:TokenUsage)=>void,cacheScope=instructionText(instructions), adapter?: ModelAdapter,
   maxRetries: 1 | 2 = 1):Promise<Result> {
+  if (p.kind !== (adapter?.protocol ?? 'compatible')) adapter = undefined;
   let started = false;
   const text = (chunk: string) => { started = true; onText(chunk); };
   const usage = (value: TokenUsage) => {
     if ((value.input ?? 0) > 0 || (value.output ?? 0) > 0) started = true;
     onUsage?.(value);
   };
-  const request = () => generateOnce(p,key,instructions,inputs,text,signal,usage,cacheScope,p.kind === 'compatible' ? adapter : undefined);
+  const request = () => {
+    adapter?.assertCurrent?.();
+    return generateOnce(p,key,instructions,inputs,text,signal,usage,cacheScope,adapter);
+  };
   for (let attempt = 0; ; attempt++) {
     signal.throwIfAborted();
-    try { return await request(); }
+    try {
+      const result = await request();
+      adapter?.assertCurrent?.();
+      return result;
+    }
     catch (error) {
       if (started || signal.aborted || attempt >= maxRetries || !(error instanceof Problem)) throw error;
       const retryMs = error instanceof RejectedRequest ? error.retryMs : undefined;
@@ -245,9 +263,54 @@ export async function generate(p: Provider,key:string,instructions:ModelInstruct
   }
 }
 
+async function generateWithPlugin(adapter: ModelAdapter, execute: NonNullable<ModelAdapter['invoke']>, provider: Provider, key: string,
+  system: string, inputs: Input[], onText: (chunk: string) => void, onUsage: (usage: TokenUsage) => void, signal: AbortSignal): Promise<Result> {
+  const invoke = (args: unknown) => {
+    signal.throwIfAborted();
+    adapter.assertCurrent?.();
+    return componentObject('model', execute(args, 4_000_000));
+  };
+  const plan = invoke({ phase: 'request', protocol:provider.kind, model: provider.model, system, inputs,
+    effort: selectedEffort(provider), stream: adapter.response === 'stream' });
+  const result: Result = { text: '', input: null, output: null };
+  function consume(frame: Record<string, unknown>) {
+    if (frame.text !== undefined && typeof frame.text !== 'string') throw new Problem(422, 'runtime_failed', 'model');
+    if (frame.text) {
+      if (result.text.length + frame.text.length > 500_000) throw new Problem(502, 'response_large');
+      result.text += frame.text;
+      onText(frame.text);
+    }
+    if (frame.input !== undefined || frame.output !== undefined) {
+      result.input = tokens(frame.input) ?? result.input;
+      result.output = tokens(frame.output) ?? result.output;
+      onUsage({ input: result.input, output: result.output });
+    }
+    if (frame.truncated === true) result.truncated = true;
+    if (modelName(frame.model)) result.reportedModel = modelName(frame.model);
+  }
+  if (plan.body === undefined) consume(plan);
+  else {
+    const body = componentObject('model', plan.body);
+    const defaultPath = provider.kind === 'opencode' ? '/api/experimental/generate/text' :
+      provider.kind === 'anthropic' ? '/messages' : '/chat/completions';
+    const response = await request(providerUrl(provider, adapter.path ?? defaultPath), {
+      method: 'POST', headers: headers(provider, key), body: JSON.stringify(body), signal,
+    });
+    for await (const frame of generationFrames(response, signal)) {
+      if (frame.value === streamDone) break;
+      const chunk = invoke({ phase: 'response', protocol:provider.kind, format: frame.kind, body: frame.value });
+      consume(chunk);
+      if (chunk.done === true) break;
+    }
+  }
+  if (!result.text.trim()) throw new Problem(502, 'provider_format');
+  return result;
+}
+
 async function generateOnce(p: Provider,key:string,instructions:ModelInstructions,inputs:Input[],onText:(t:string)=>void,signal:AbortSignal,
-  onUsage:(usage:TokenUsage)=>void,cacheScope:string, adapter?: RuntimeComponents['model']):Promise<Result> {
+  onUsage:(usage:TokenUsage)=>void,cacheScope:string, adapter?: ModelAdapter):Promise<Result> {
   if (!p.model) throw new Problem(400,'model_required');
+  if (adapter?.invoke) return generateWithPlugin(adapter, adapter.invoke, p, key, instructionText(instructions), inputs, onText, onUsage, signal);
   if (p.kind === 'chatgpt' || (p.kind === 'compatible' && !adapter?.path && p.base.endsWith('/responses'))) {
     return generateResponses(p,key,instructions,inputs,onText,signal,onUsage,cacheScope);
   }

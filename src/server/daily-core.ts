@@ -1,5 +1,6 @@
 import { Problem } from '../shared/contracts.js';
-import { preparePrompt, recordTurn, replay, respond, scheduledReply } from './assistant.js';
+import { preparePrompt, recordTurn, respond, scheduledReply } from './assistant.js';
+import { runAgentLoop } from './agent-loop.js';
 import type { Prompt, ScheduledRequest, Turn, TurnRequest } from './assistant.js';
 
 const persona='You are Narrow Signal Daily, a personal conversation assistant.';
@@ -27,19 +28,11 @@ export function dailyContext(turn: TurnRequest) {
 }
 
 export async function dailyTurn(turn: Turn) {
-  const {raw,store,session,send}=turn;
-  checkDaily(raw);
-  if (replay(store, session, raw, ()=>{})) {
-    // The exchange can have committed before its auto-approved tools ran.
-    await turn.plugins.runAutoAllowed(turn.project, session.id, raw.id, turn.signal);
-    turn.signal.throwIfAborted();
-    send('done',{id:raw.id});
-    return;
-  }
-  const response = await respond(turn,prepareDaily(turn,false));
-  const pluginBlocked = recordTurn(turn, response);
-  await turn.plugins.runAutoAllowed(turn.project, session.id, raw.id, turn.signal);
-  turn.signal.throwIfAborted();
-  send('done', {id: raw.id, omitted: response.contextUsage.omittedMessages, pluginBlocked,
-    protocolErrors: response.parsed.invalidBlocks});
+  checkDaily(turn.raw);
+  return runAgentLoop(turn, async step => {
+    const response = await respond(step,prepareDaily(step,false));
+    const pluginBlocked = recordTurn(step, response);
+    return { text: response.parsed.text, omitted: response.contextUsage.omittedMessages, pluginBlocked,
+      protocolErrors: response.parsed.invalidBlocks, review: false };
+  });
 }

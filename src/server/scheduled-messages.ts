@@ -1,4 +1,4 @@
-import { chosenRuntime } from './runtime-components.js';
+import { chosenRuntime, modelAdapter } from './runtime-components.js';
 import { randomUUID } from 'node:crypto';
 import { Problem, nonempty, str } from '../shared/contracts.js';
 import type { Core, Provider, ScheduledMessage } from '../shared/contracts.js';
@@ -230,7 +230,7 @@ export class ScheduledMessages {
       const begin = performance.now();
       const reply = await withProvider(provider,keys,this.chatGpt,ac.signal,(key,signal)=>
         scheduledReply({ text:job.text,locale:job.locale,provider,key,signal,
-          adapter:chosenRuntime(store, job.project, 'model')?.component }));
+          adapter:modelAdapter(store, job.project) }));
       const duration = Math.round(performance.now() - begin);
       store.tx(() => {
         if (!stillRunning.get(job.id, attempt)) return;

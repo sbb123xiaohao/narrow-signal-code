@@ -1,7 +1,7 @@
 import type { DatabaseSync } from 'node:sqlite';
 import { prepareHistorySearch } from './history.js';
 
-export const workspaceSchemaVersion = 10;
+export const workspaceSchemaVersion = 11;
 
 // Databases created before versioning may contain any earlier additive schema.
 function legacySchema(db: DatabaseSync) {
@@ -217,6 +217,10 @@ const migrations: Record<number, (db: DatabaseSync) => void> = {
       db.exec('ALTER TABLE messages ADD COLUMN prompt_context TEXT');
     }
   },
+  11: db => db.exec(`CREATE TABLE IF NOT EXISTS session_log_entries (
+    message TEXT PRIMARY KEY REFERENCES messages(id) ON DELETE CASCADE,
+    plugin TEXT NOT NULL, revision TEXT NOT NULL, entry TEXT NOT NULL, projection TEXT NOT NULL
+  )`),
 };
 
 export function workspaceSchema(db: DatabaseSync): number {

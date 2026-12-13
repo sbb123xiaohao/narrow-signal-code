@@ -1,4 +1,6 @@
 import { chosenRuntime } from './runtime-components.js';
+import { prepareEngine } from './plugin-engine.js';
+import { sessionLog } from './session-log.js';
 import fs from 'node:fs';
 import path from 'node:path';
 import { DatabaseSync, type StatementSync } from 'node:sqlite';
@@ -95,6 +97,7 @@ export class Store {
   }
 
   static async open(file: string) {
+    await prepareEngine();
     fs.mkdirSync(path.dirname(file),{recursive:true,mode:0o700});
     const db=new DatabaseSync(file);
     try {
@@ -209,13 +212,16 @@ export class Store {
     if (!row) throw new Problem(404,'session_missing');
     return row as unknown as Session;
   }
-  history(session: string, includePayloads = true, includePromptContext = false): HistoryMessage[] {
+  history(session: string, includePayloads = true, includePromptContext = false, original = false): HistoryMessage[] {
+    const log = original ? undefined : sessionLog(this, session)?.replay();
     const readImage = includePayloads ? this.db.prepare('SELECT payload FROM message_image_payloads WHERE message=? AND part=?') : undefined;
     return this.db.prepare(`SELECT m.* FROM messages m
       LEFT JOIN live_links l ON l.session=m.session
       LEFT JOIN live_positions p ON p.session=m.session AND p.origin=coalesce(nullif(m.origin,''),m.id)
       WHERE m.session=? ORDER BY CASE WHEN p.thread=l.thread THEN 0 WHEN p.seq IS NOT NULL THEN 1 ELSE 2 END,p.seq,m.rowid`)
-      .all(session).map(({context_usage,cache_read,cache_write,prompt_context,...row})=>({...row,parts:(JSON.parse(String(row.parts)) as ChatMessage['parts']).map((part, index) => {
+      .all(session).map(({context_usage,cache_read,cache_write,prompt_context,...row})=>({...row,
+        text:log?.get(String(row.id)) ?? row.text,
+        parts:(JSON.parse(String(row.parts)) as ChatMessage['parts']).map((part, index) => {
           if (!includePayloads) return {...part, data:''};
           if (part.type !== 'image' || part.data) return part;
           const payload = readImage?.get(String(row.id), index)?.payload;
@@ -252,13 +258,14 @@ export class Store {
         .run(m.id,m.session,m.role,m.text,JSON.stringify(parts),m.created,m.input,m.output,m.cost,m.origin??m.id,m.model??null,m.duration??null,
           m.contextUsage ? JSON.stringify(m.contextUsage) : null,m.cache?.read??null,m.cache?.write??null,
           promptContext ? JSON.stringify(promptContext) : null);
+      sessionLog(this, m.session)?.append(m);
       if (images.length) {
         const insert = this.db.prepare('INSERT INTO message_image_payloads VALUES(?,?,?)');
         for (const [index, payload] of images) insert.run(m.id, index, payload);
       }
       this.db.prepare('UPDATE sessions SET updated=? WHERE id=?').run(m.created,m.session);
     };
-    if (images.length && !this.db.isTransaction) this.tx(write);
+    if (!this.db.isTransaction) this.tx(write);
     else write();
   }
   skills(project: string): Skill[] {

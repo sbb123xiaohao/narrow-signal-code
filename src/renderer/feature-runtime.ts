@@ -68,10 +68,14 @@ export function installFeatures(host: FeatureHost) {
       !request.signal.aborted;
     try {
       const route = 'sync/activity?session=' + encodeURIComponent(id);
-      const { revision, sessionUpdated, status } = await api<{ revision: number; sessionUpdated: number; status?: LiveStatus }>(
+      const { revision, pluginRevision, sessionUpdated, status } = await api<{ revision: number; pluginRevision?: string; sessionUpdated: number; status?: LiveStatus }>(
         route, undefined, workspace.core, request.signal, project);
       if (!current()) return;
       if (status) paintLiveStatus(status);
+      if (pluginRevision !== undefined && pluginRevision !== workspace.pluginRevision) {
+        await host.reload(id);
+        return;
+      }
       if (revision === host.boot()?.syncRevision && sessionUpdated === initial.session.updated) return;
       const { boot, view } = await api<WorkspaceSnapshot>(
         'workspace?overview=0&session=' + encodeURIComponent(id), undefined, workspace.core, request.signal, project);

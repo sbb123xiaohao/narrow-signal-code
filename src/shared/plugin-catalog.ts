@@ -46,6 +46,6 @@ export interface PluginCatalogReview {
 }
 
 export function pluginKind(manifest:PluginManifest):PluginKind {
-  if(!manifest.theme&&!manifest.customization)return manifest.tools.length||manifest.runtime?'tool':'skill';
-  return manifest.tools.length||manifest.runtime?'combined':'theme';
+  if(!manifest.theme&&!manifest.customization)return manifest.tools.length||manifest.runtime||manifest.pages?'tool':'skill';
+  return manifest.tools.length||manifest.runtime||manifest.pages?'combined':'theme';
 }

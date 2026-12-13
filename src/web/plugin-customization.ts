@@ -58,7 +58,7 @@ function componentsForm(components?: ComponentMap) {
 export async function editCustomization(row?: InstalledPlugin) {
   const target = owner(row?.manifest.id ?? 'appearance-' + crypto.randomUUID().slice(0, 12));
   const ext = row?.manifest.customization;
-  const canApply = !row || row.enabled || !(row.manifest.tools.length || row.manifest.skills?.length || row.manifest.titlebar);
+  const canApply = !row || row.enabled || !(row.manifest.tools.length || row.manifest.skills?.length || row.manifest.titlebar || row.manifest.runtime || row.manifest.pages);
   const profileTitle = row?.manifest.name ?? t('customNew');
   dialog(titlebar(profileTitle) + `<div class="plugin-manager">
     <div class="actions">${btn('plugin-list', t('back'), '', 'textbtn')}</div>

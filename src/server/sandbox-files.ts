@@ -42,7 +42,7 @@ export function readProjectFile(root: string, relative: string): ProjectFile | u
   }
 }
 
-export function populateProject(root: string, copy: string, signal?: AbortSignal) {
+export function populateProject(root: string, copy: string | undefined, signal?: AbortSignal, limit = projectBytesLimit) {
   const originals = new Map<string, ProjectFile>();
   const index = scan(root);
   let bytes = 0;
@@ -51,14 +51,16 @@ export function populateProject(root: string, copy: string, signal?: AbortSignal
     if (signal?.aborted) throw new Problem(409, 'tool_cancelled');
     const source = readProjectFile(root, file.path);
     const size = source ? Buffer.byteLength(source.text) : 0;
-    if (!source || bytes + size > projectBytesLimit) {
+    if (!source || bytes + size > limit) {
       omitted = true;
       continue;
     }
-    const dest = path.join(copy, file.path);
-    fs.mkdirSync(path.dirname(dest), { recursive: true, mode: 0o700 });
-    fs.writeFileSync(dest, source.text, { flag: 'wx', mode: 0o600 });
-    if (source.mode !== null) fs.chmodSync(dest, source.mode | 0o600);
+    if (copy !== undefined) {
+      const dest = path.join(copy, file.path);
+      fs.mkdirSync(path.dirname(dest), { recursive: true, mode: 0o700 });
+      fs.writeFileSync(dest, source.text, { flag: 'wx', mode: 0o600 });
+      if (source.mode !== null) fs.chmodSync(dest, source.mode | 0o600);
+    }
     originals.set(file.path, source);
     bytes += size;
   }

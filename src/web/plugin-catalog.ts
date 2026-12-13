@@ -120,6 +120,7 @@ function packageDetails(plugin:PluginManifest){
   const permissions=plugin.tools.some(tool=>tool.files==='selected')?'pluginCatalogReadFiles':'pluginCatalogNoFiles';
   return `<p class="plugin-meta">${[pluginLabels(plugin,t),...plugin.modes.map(mode=>t(mode)),t(permissions)].map(E).join(' · ')}</p>
     ${plugin.runtime ? `<p class="plugin-meta">${E(t('runtimeComponents'))} · ${E(runtimeCapabilities(plugin))}</p>` : ''}
+    ${plugin.pages ? `<p class="plugin-meta">${E(t('pluginPages'))} · ${E(plugin.pages.map(page => page.title).join(' · '))}</p>` : ''}
     ${plugin.customization ? `<p class="plugin-meta">${E(t(plugin.customization.components ? 'customComponentCapability' : 'customCapability'))}</p>` : ''}
     ${plugin.theme?`<p class="plugin-meta"><span class="theme-swatch" style="background:${E(plugin.theme.accent)}"></span> ${E(plugin.theme.accent)}
       <span class="theme-swatch" style="background:${E(plugin.theme.banner)}"></span> ${E(plugin.theme.banner)}</p>`:''}

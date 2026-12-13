@@ -20,7 +20,9 @@ import {
   type SessionPermissionGrant,
 } from '../shared/permissions.js';
 import type { Store } from './store.js';
+import type { PluginArguments } from '../shared/plugins.js';
 import { buildIsolationSnapshot } from './isolation.js';
+import { approvalPolicy } from './runtime-components.js';
 import { webSearchAvailable } from './web-search.js';
 
 interface RuleRow {
@@ -58,6 +60,16 @@ interface ToolPermissionTarget {
   target: string;
   revision: string;
   gatewayRevision?: string | null;
+  executorRevision?: string | null;
+}
+
+// A grant for a replacement must never authorize the original tool or
+// another executor. The effective revision also pins injected services.
+export function grantTargetFor(target: string, executorRevision?: string | null) {
+  if (!executorRevision) return target;
+  const prefix = 'executor:' + executorRevision + ' ';
+  if (prefix.length + target.length <= permissionTargetLimit) return prefix + target;
+  return prefix + 'sha256:' + createHash('sha256').update(target).digest('hex');
 }
 
 interface AuditRow {
@@ -370,17 +382,19 @@ export class PermissionStore {
     this.migrateLegacy(input.project);
     const now = Date.now();
     this.clearExpiredGrants(now);
-    const legacyTarget = input.legacyTarget ?? input.target;
+    const target = grantTargetFor(input.target, input.executorRevision);
+    const legacyTarget = input.executorRevision ? target : input.legacyTarget ?? target;
     const matches = (pattern: string, value: string) => pattern === '*' || pattern === value;
     const candidates = this.listRules(input.project)
       .concat(this.effectiveProjectRules(this.inspectProjectPolicy(this.store.project(input.project))))
       .filter(rule => matches(rule.plugin, input.plugin) && matches(rule.tool, input.tool) &&
-        (matches(rule.target, input.target) || rule.target === legacyTarget));
+        (matches(rule.target, target) || rule.target === legacyTarget ||
+          (rule.decision !== 'allow' && (rule.target === input.target || rule.target === input.legacyTarget))));
     const specificity = (rule: PermissionRule) => (
       (rule.project === '*' ? 8 : 0) + (rule.plugin === '*' ? 4 : 0) +
       (rule.tool === '*' ? 2 : 0) + (rule.target === '*' ? 1 : 0)
     );
-    const sourceOrder = { user: 0, project: 1, migrated: 2, builtin: 3, session: 4 };
+    const sourceOrder = { user: 0, project: 1, migrated: 2, builtin: 3, session: 4, plugin: 5 };
     candidates.sort((a, b) => sourceOrder[a.source] - sourceOrder[b.source] || specificity(a) - specificity(b));
     const fromRule = (rule: PermissionRule) => ({
       decision: rule.decision,
@@ -398,7 +412,7 @@ export class PermissionStore {
          ORDER BY CASE WHEN tool='*' THEN 1 ELSE 0 END, CASE WHEN target='*' THEN 1 ELSE 0 END
          LIMIT 1`
       )
-      .get(this.core, input.project, input.session, input.plugin, input.tool, input.target, legacyTarget,
+      .get(this.core, input.project, input.session, input.plugin, input.tool, target, legacyTarget,
         input.revision, input.gatewayRevision ?? '') as unknown as GrantRow | undefined;
     if (grant) {
       return {
@@ -420,7 +434,18 @@ export class PermissionStore {
   }
 
   resolveOperationApproval(input: ToolPermissionTarget & { legacyTarget?: string }, mode: ApprovalMode,
-                           lowRisk: boolean, command: boolean) {
+                           lowRisk: boolean, command: boolean, args: PluginArguments) {
+    const grant = this.operationGrant(input, mode, lowRisk, command);
+    const policy = approvalPolicy(this.store, input.project, this.core, mode, grant.decision, {
+      operation: command ? 'command' : 'tool', plugin: input.plugin, tool: input.tool, target: input.target, input: args, lowRisk,
+    });
+    if (policy.decision === grant.decision) return grant;
+    return { decision: policy.decision, source: 'plugin' as const, expiresAt: null,
+      effectiveScope: this.core + ':' + input.project + ' (' + policy.provider + ')' };
+  }
+
+  private operationGrant(input: ToolPermissionTarget & { legacyTarget?: string }, mode: ApprovalMode,
+                         lowRisk: boolean, command: boolean) {
     const resolved = this.resolveToolPermission(input);
     if (resolved.decision === 'deny') return resolved;
     if (mode === 'full' || (mode === 'auto' && lowRisk && resolved.source === 'builtin')) {
@@ -522,9 +547,9 @@ export class PermissionStore {
           id: 'agent-command',
           core: 'work',
           status: backend.supported ? 'active' : 'disabled',
-          ...(backend.supported ? scope('在离线项目副本中运行', 'sandboxOfflineScope')
+          ...(backend.supported ? backend.plugin ? {scope:backend.plugin.name} : scope('在离线项目副本中运行', 'sandboxOfflineScope')
             : { scope: backend.reason ?? '隔离底座不可用' }),
-          source: 'builtin',
+          source: backend.plugin ? 'plugin' : 'builtin',
           approvalMode: settings.approval,
         },
         {

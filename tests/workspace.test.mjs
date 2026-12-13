@@ -1955,6 +1955,278 @@ test('component plugins can coexist, override one surface and require renewed ap
  assert.equal((await work.raw('plugin',{action:'preview',source:JSON.stringify(invalid)})).status,400);
 });
 
+async function enableRuntimePlugin(fx, id, runtime, extra = {}) {
+  const source = JSON.stringify({ ...examplePlugin, id, name:id, tools:[], runtime, ...extra });
+  await fx.api('plugin', {action:'save', source});
+  const find = async () => (await fx.api('overview')).plugins.find(row => row.manifest.id === id);
+  await fx.api('plugin', {action:'enable', id, revision:(await find()).revision});
+  return {id, revision:(await find()).revision};
+}
+
+test('the documented writing desk can add a page and handle local requests with an optional count service', async t => {
+  const work = await fixture(t), fx = await work.daily();
+  const sample = JSON.parse(fs.readFileSync(new URL('../docs/examples/writing-desk.json',import.meta.url),'utf8'));
+  const writing = await enableRuntimePlugin(fx,sample.id,sample.runtime,sample);
+  const overview = await fx.api('overview');
+  assert.equal(overview.plugins.find(p => p.manifest.id === sample.id).manifest.pages[0].surface,'workspace');
+  assert.deepEqual(overview.runtimePlugins,{});
+  const prompt = async () => {
+    okEnd(await frames(await send(fx,'chat',{text:'/统计 你 好'})));
+    return (await fx.api('session?id='+fx.sid)).messages.at(-1).text;
+  };
+  await fx.api('plugin/runtime',{selections:{agentLoop:writing}});
+  assert.equal(await prompt(),'字符数为 3');
+  await fx.api('plugin/runtime',{selections:{'service:count':writing}});
+  assert.equal(await prompt(),'字符数为 2');
+});
+
+test('plugins declare their own service names, swap implementations, and revoke dependent executors', async t => {
+  const fx = await fixture(t);
+  await enableRuntimePlugin(fx, examplePlugin.id, undefined, {tools:examplePlugin.tools});
+  const upper = await enableRuntimePlugin(fx,'upper',{'service:format':{code:'return args.toUpperCase();'}});
+  const lower = await enableRuntimePlugin(fx,'lower',{'service:format':{code:'return args.toLowerCase();'}});
+  const script = await enableRuntimePlugin(fx,'composed',{
+    agentLoop:{maxSteps:1,uses:['format'],code:`
+      if (args.tools.length) {
+        const {plugin,tool} = args.tools[0];
+        return {action:'tools',calls:[{plugin,tool,args:{text:args.text}}]};
+      }
+      return {action:'reply',text:services.format ? services.format(args.text) : args.text};
+    `},
+    tools:{uses:['format'],code:'return {value:services.format(args.input.text), words:run().words};'},
+  });
+  const select = selections => fx.api('plugin/runtime',{selections});
+  const view = () => fx.api('session?id='+fx.sid);
+  const prompt = async (pluginIds=[]) => okEnd(await frames(await send(fx,'build',{text:'MiXeD',pluginIds})));
+  await select({agentLoop:script, tools:script});
+  await prompt();
+  assert.equal((await view()).messages.at(-1).text,'MiXeD');
+  await select({'service:format':upper});
+  await prompt();
+  assert.equal((await view()).messages.at(-1).text,'MIXED');
+  await prompt([examplePlugin.id]);
+  const pending = (await view()).pluginCalls[0];
+  await select({'service:format':lower});
+  const decide = id => fx.api('plugin/call',{session:fx.sid,id,action:'once'});
+  assert.equal((await decide(pending.id)).error,'runtime_changed');
+  await prompt([examplePlugin.id]);
+  const completed = await decide((await view()).pluginCalls.at(-1).id);
+  assert.deepEqual(JSON.parse(completed.output),{value:'mixed',words:1});
+  await fx.api('plugin',{action:'disable',...lower});
+  assert.deepEqual((await fx.api('overview')).runtimePlugins,{agentLoop:'composed',tools:'composed'});
+  await prompt();
+  assert.equal((await view()).messages.at(-1).text,'MiXeD');
+});
+
+test('session and persistent tool grants are scoped to the executor and its dependencies', async t => {
+  const fx = await fixture(t);
+  await enableRuntimePlugin(fx,examplePlugin.id,undefined,{tools:examplePlugin.tools});
+  const backend = await enableRuntimePlugin(fx,'runner',{tools:{
+    uses:['count'],code:'return services.count ? services.count(args.input.text) : run();',
+  }});
+  const count = await enableRuntimePlugin(fx,'count',{'service:count':{code:'return args.length;'}});
+  const loop = await enableRuntimePlugin(fx,'request',{agentLoop:{
+    maxSteps:1,code:"return {action:'tools',calls:[{plugin:args.tools[0].plugin,tool:'count',args:{text:'abc'}}]};",
+  }});
+  const select = selections => fx.api('plugin/runtime',{selections});
+  const call = async () => {
+    okEnd(await frames(await send(fx,'build',{pluginIds:[examplePlugin.id]})));
+    return (await fx.api('session?id='+fx.sid)).pluginCalls.at(-1);
+  };
+  const decide = (id,action) => fx.api('plugin/call',{session:fx.sid,id,action});
+  await fx.api('settings',{approval:'auto'});
+  await select({agentLoop:loop,tools:backend});
+  const first = await call();
+  assert.equal((await decide(first.id,'session')).decision,'session');
+  assert.equal((await call()).decision,'auto_allow');
+  await select({'service:count':count});
+  const second = await call();
+  assert.equal(second.status,'pending');
+  assert.equal((await decide(second.id,'always')).decision,'always');
+  assert.equal((await call()).decision,'auto_allow');
+  await select({tools:null});
+  const original = await call();
+  assert.equal(original.status,'pending');
+  await decide(original.id,'deny');
+  await select({tools:backend});
+  await fx.api('permissions/rule',{plugin:examplePlugin.id,tool:'count',target:'local',decision:'deny'});
+  assert.equal((await call()).decision,'auto_deny');
+});
+
+test('a replacement executor can intercept project checks without granting the original tool', async t => {
+  const fx = await fixture(t);
+  const check = {plugin:'nuvora-project-checks',tool:'package-scripts',args:{}};
+  const {requests} = await setupModel(t,fx,[fenced('Check scripts',{plugins:[check]}),'Done']);
+  const tools = await enableRuntimePlugin(fx,'check-runner',{tools:{
+    targets:['checks'],code:'return {target:args.target, original:typeof run};',
+  }});
+  const approval = await enableRuntimePlugin(fx,'allow',{approval:{code:"return 'allow';"}});
+  await fx.api('plugin/runtime',{selections:{tools,approval}});
+  const prompt = async () => okEnd(await frames(await send(fx,'plan',{workChecks:true})));
+  await prompt();
+  const pending = (await fx.api('session?id='+fx.sid)).pluginCalls[0];
+  assert.equal(pending.status,'pending');
+  assert.equal(pending.toolExecutor,'check-runner');
+  const completed = await fx.api('plugin/call',{session:fx.sid,id:pending.id,action:'once'});
+  assert.deepEqual(JSON.parse(completed.output),{target:'checks',original:'undefined'});
+  await prompt();
+  assert.match(JSON.stringify(requests[1]),/check-runner/);
+});
+
+test('independent loop, model and journal providers compose and revert without altering the archive', async t => {
+  const work = await fixture(t), daily = await work.daily();
+  const requests = [];
+  const base = await endpoint(t, (req, res, body) => {
+    if (req.url === '/v1/list') return res.end(JSON.stringify({names:['custom-model']}));
+    assert.equal(req.url,'/v1/complete');
+    requests.push(body);
+    res.writeHead(200, {'Content-Type':'text/event-stream'});
+    res.end('data: {"chunk":"one "}\n\ndata: {"chunk":"two","total":2}\n\ndata: [DONE]\n\n');
+  });
+  const provider = {...defaults.providers[0], model:'custom-model', base:base+'/v1'};
+  await daily.api('settings',{provider, active:provider.id, key:'private-test-token'});
+  const model = await enableRuntimePlugin(daily, 'wire', {model:{
+    path:'/complete', modelsPath:'/list', response:'stream', code:`
+      if (args.phase === 'models') return args.body.names;
+      if (args.phase === 'request') return {body:{system:args.system, history:args.inputs, keys:Object.keys(args)}};
+      return {text:args.body.chunk,output:args.body.total};
+    `,
+  }});
+  const agentLoop = await enableRuntimePlugin(daily, 'steps', {agentLoop:{maxSteps:3,code:`
+    if (!args.step) return {action:'model', instruction:'first instruction', state:args.text};
+    if (args.step === 1) return {action:'reply', text:args.state + ' -> ' + args.previous.text};
+    return {action:'stop'};
+  `}});
+  const sessionLog = await enableRuntimePlugin(daily, 'journal', {sessionLog:{
+    code:"if (args.phase === 'append') return {body:args.message.text}; return 'log:' + args.entry.body;",
+  }});
+  const select = selections => daily.api('plugin/runtime',{selections});
+  await select({model,agentLoop,sessionLog});
+  assert.deepEqual((await work.api('overview')).runtimePlugins,{});
+  assert.deepEqual(await daily.api('models',{provider}), {models:['custom-model']});
+  const id = randomUUID();
+  const events = await frames(await send(daily,'chat',{id,text:'hello'}));
+  okEnd(events);
+  assert.deepEqual(events.filter(e=>e.event==='delta').map(e=>e.data.text),['one ','two','hello -> one two']);
+  assert.match(requests[0].system,/first instruction/);
+  assert.ok(!requests[0].keys.includes('key'));
+  assert.equal(JSON.stringify(requests).includes('private-test-token'),false);
+  assert.equal((await frames(await send(daily,'chat',{id,text:'hello'}))).length,1);
+  assert.equal(requests.length,1);
+  const history = async () => (await daily.api('session?id='+daily.sid)).messages.map(m=>m.text);
+  assert.deepEqual(await history(), ['log:hello','log:one two','log:hello -> one two']);
+  await work.restart();
+  assert.deepEqual(await history(), ['log:hello','log:one two','log:hello -> one two']);
+  const archive = await daily.api('session/archive?id='+daily.sid+'&format=json');
+  assert.deepEqual(archive.messages.map(m=>m.text), ['hello','one two','hello -> one two']);
+  await select({agentLoop:null});
+  okEnd(await frames(await send(daily,'chat',{text:'next'})));
+  assert.equal(requests[1].history[0].text,'log:hello');
+  await daily.api('plugin',{action:'disable',...sessionLog});
+  assert.deepEqual(await history(),['hello','one two','hello -> one two','next','one two']);
+  assert.deepEqual((await daily.api('overview')).runtimePlugins,{model:'wire'});
+  assert.equal((await daily.raw('plugin/runtime',{selections:{model:null,sessionLog}})).status,409);
+  assert.deepEqual((await daily.api('overview')).runtimePlugins,{model:'wire'});
+  await daily.api('session/clear',{session:daily.sid});
+  const db = new DatabaseSync(path.join(work.dir,'daily.sqlite'));
+  try { assert.equal(db.prepare('SELECT COUNT(*) n FROM session_log_entries').get().n,0); }
+  finally { db.close(); }
+});
+
+test('agent steps use selected tools and actual receipts, stop at approval and honor policy changes', async t => {
+  const fx = await fixture(t);
+  const {requests} = await setupModel(t,fx,[]);
+  await enableRuntimePlugin(fx, examplePlugin.id, undefined, {tools:examplePlugin.tools});
+  const agentLoop = await enableRuntimePlugin(fx,'tool-loop',{agentLoop:{code:`
+    if (!args.step) return {action:'tools', calls:[{plugin:'text-stats',tool:'count',args:{text:args.text}}]};
+    if (args.step === 1) return {action:'reply',text:'Words: '+args.previous.receipts[0].result.words};
+    return {action:'stop'};
+  `}});
+  const approval = await enableRuntimePlugin(fx,'confirm',{approval:{code:"return args.input.text === 'two words' ? 'ask' : 'deny';"}});
+  const deny = await enableRuntimePlugin(fx,'deny',{approval:{code:"return 'deny';"}});
+  const select = selections => fx.api('plugin/runtime',{selections});
+  const view = () => fx.api('session?id='+fx.sid);
+  const prompt = async () => okEnd(await frames(await send(fx,'build',{text:'two words',pluginIds:[examplePlugin.id]})));
+  await fx.api('settings',{approval:'full'});
+  await select({agentLoop});
+  await prompt();
+  assert.equal((await view()).messages.at(-1).text,'Words: 2');
+  await select({approval});
+  await prompt();
+  const pending = (await view()).pluginCalls.at(-1);
+  assert.equal(pending.status,'pending');
+  assert.equal(pending.source,'plugin');
+  await select({approval:deny});
+  const refused = await fx.api('plugin/call',{session:fx.sid,id:pending.id,action:'once'});
+  assert.equal(refused.status,'rejected');
+  assert.equal(refused.source,'plugin');
+  assert.equal(requests.length,0);
+  const broken = await enableRuntimePlugin(fx,'broken',{approval:{code:"return 'invalid';"}});
+  await select({approval:broken});
+  const count = (await view()).messages.length;
+  const error = (await frames(await send(fx,'build',{pluginIds:[examplePlugin.id]}))).at(-1);
+  assert.equal(error.data.code,'runtime_failed');
+  assert.equal((await view()).messages.length,count);
+});
+
+test('a virtual command provider binds the approved revision and puts edits through the policy', async t => {
+  const fx = await fixture(t);
+  const command = {plugin:'nuvora-restricted-command',tool:'run',args:{program:'format',argv:['README.md']}};
+  const reply = fenced('Format', {plugins:[command]});
+  await setupModel(t,fx,[reply,reply,reply]);
+  const sandbox = await enableRuntimePlugin(fx,'virtual',{sandbox:{
+    description:'Format the specified project file.', code:`
+      const path = args.argv[0];
+      return {code:0, stdout:args.program, changes:[{path,content:args.files[path].toUpperCase()}]};
+    `,
+  }});
+  const approval = await enableRuntimePlugin(fx,'review-files',{approval:{
+    code:"return args.operation === 'edit' ? 'ask' : args.decision;",
+  }});
+  const select = selections => fx.api('plugin/runtime',{selections});
+  const view = () => fx.api('session?id='+fx.sid);
+  const prompt = async () => okEnd(await frames(await send(fx,'build',{restrictedCommands:true})));
+  await select({sandbox,approval});
+  assert.equal((await fx.api('sandbox/status')).backend,'plugin');
+  await prompt();
+  const first = (await view()).pluginCalls.at(-1);
+  assert.equal(first.sandboxBackend,'plugin');
+  assert.equal(first.name,'virtual');
+  const replacement = await enableRuntimePlugin(fx,'replacement',{sandbox:{description:'Empty',code:'return {code:0};'}});
+  await select({sandbox:replacement});
+  const stale = await fx.api('plugin/call',{session:fx.sid,id:first.id,action:'once'});
+  assert.equal(stale.error,'isolation_changed');
+  await select({sandbox});
+  await fx.api('settings',{approval:'full'});
+  await prompt();
+  const result = await view();
+  assert.equal(JSON.parse(result.pluginCalls.at(-1).output).stdout,'format');
+  const edit = result.edits.at(-1);
+  assert.equal(edit.status,'pending');
+  assert.equal(edit.after,'# WORKSPACE TEST FIXTURE\n');
+  assert.equal(fs.readFileSync(path.join(fx.root,'README.md'),'utf8'),'# Workspace test fixture\n');
+  await fx.api('edit',{session:fx.sid,id:edit.id,action:'apply'});
+  assert.equal(fs.readFileSync(path.join(fx.root,'README.md'),'utf8'),edit.after);
+  await fx.api('plugin',{action:'remove',...sandbox});
+  assert.notEqual((await fx.api('sandbox/status')).backend,'plugin');
+});
+
+test('invalid component scripts and page definitions are rejected before installation', async t => {
+  const fx = await fixture(t);
+  const page = {id:'notes', title:'Notes', html:'<textarea></textarea>'};
+  for (const spec of [
+    {runtime:{agentLoop:{code:'return ('}}}, {runtime:{agentLoop:{code:'return 1;',maxSteps:9}}},
+    {runtime:{'service:../bad':{code:'return args;'}}}, {runtime:{approval:{code:'return args;',uses:['foo','foo']}}},
+    {runtime:{model:{protocol:'chatgpt',code:'return {};'}}}, {runtime:{tools:{targets:['command'],code:'return 1;'}}},
+    {runtime:{tools:{targets:['mcp','mcp'],code:'return 1;'}}}, {pages:[{...page,surface:'bad'}]},
+    {runtime:{sandbox:{code:'return {};'}}}, {runtime:{ui:{title:'Test',html:'',permissions:['*']}}},
+    {pages:[page,page]}, {pages:[{...page,id:'../host'}]},
+  ]) {
+    const source = JSON.stringify({...examplePlugin,tools:[],...spec});
+    assert.equal((await fx.raw('plugin',{action:'preview',source})).status,400);
+  }
+});
+
 test('runtime components are selected independently and affect the workspace services', async t => {
  const work=await fixture(t), daily=await work.daily(), requests=[];
  const custom={...examplePlugin,id:'custom-runtime',name:'Custom runtime',tools:[],runtime:{

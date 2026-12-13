@@ -1,7 +1,8 @@
 import { randomUUID } from 'node:crypto';
 import { Problem, nonempty, str } from '../shared/contracts.js';
 import type { Edit } from '../shared/contracts.js';
-import { list, preparePrompt, recordTurn, replay, respond, scheduledReply } from './assistant.js';
+import { list, preparePrompt, recordTurn, respond, scheduledReply } from './assistant.js';
+import { runAgentLoop } from './agent-loop.js';
 import type { Prompt, ScheduledRequest, Turn, TurnRequest } from './assistant.js';
 import { checkedPath, readSource, scan } from './files.js';
 import { reviewEdits } from './edits.js';
@@ -85,14 +86,12 @@ export function workContext(turn: TurnRequest) {
 }
 
 export async function workTurn(turn: Turn) {
-  const {raw,project,store,session,settings,send}=turn;
-  const mode=workMode(raw);
-  if (replay(store, session, raw, ()=>{})) {
-    await turn.plugins.runAutoAllowed(project, session.id, raw.id, turn.signal);
-    turn.signal.throwIfAborted();
-    send('done',{id:raw.id});
-    return;
-  }
+  const mode=workMode(turn.raw);
+  return runAgentLoop(turn, step => workStep(step,mode));
+}
+
+async function workStep(turn: Turn, mode: 'plan' | 'build') {
+  const {raw,project,store,session,settings}=turn;
   const {attempt,prepared}=prepareWork(turn,mode,false);
   const response=await respond(turn,prepared);
   const {selected}=response;
@@ -119,15 +118,11 @@ export async function workTurn(turn: Turn) {
   if (mode === 'build' && edits.length && settings.approval !== 'manual' && store.settings().approval !== 'manual') {
     try {
       if(blocked.length || response.parsed.invalidBlocks)throw new Problem(409,'changed');
-      reviewEdits(store,project.root,session.id,{id:raw.id,action:'apply',edits:edits.map(edit=>edit.id)},true);
+      reviewEdits(store,project.root,session.id,{id:raw.id,action:'apply',edits:edits.map(edit=>edit.id)},true,true);
     } catch {
       blocked.push(...edits.map(edit=>edit.path));
     }
   }
-  // A command in the same reply starts from the saved project, including
-  // any model edits the user authorized to be applied first.
-  await turn.plugins.runAutoAllowed(project, session.id, raw.id, turn.signal);
-  turn.signal.throwIfAborted();
-  send('done', {id: raw.id, omitted: response.contextUsage.omittedMessages, blocked, pluginBlocked,
-    protocolErrors: response.parsed.invalidBlocks});
+  return { text: response.parsed.text, omitted: response.contextUsage.omittedMessages, blocked, pluginBlocked,
+    protocolErrors: response.parsed.invalidBlocks, review: Boolean(attempt || response.parsed.tasks.length || edits.length) };
 }

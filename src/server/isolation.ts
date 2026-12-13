@@ -1,9 +1,11 @@
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import type { Core } from '../shared/contracts.js';
+import type { Core, Project } from '../shared/contracts.js';
+import type { Store } from './store.js';
+import { chosenRuntime } from './runtime-components.js';
 import type { IsolationBackendStatus, IsolationPlatform, IsolationSnapshot, SandboxBackend,
-  SandboxMode, SandboxReason } from '../shared/permissions.js';
+  NativeSandboxBackend, SandboxMode, SandboxReason } from '../shared/permissions.js';
 import { IsolatedWorkspace, probeLinux } from './isolation-linux.js';
 import { seatbeltDriver } from './isolation-macos.js';
 import { appContainerDriver } from './isolation-windows.js';
@@ -13,7 +15,7 @@ import type { SandboxDriver } from './isolation-runtime.js';
 export { IsolatedWorkspace, sanitizedToolEnv } from './isolation-linux.js';
 export { workspaceBytesLimit } from './isolation-runtime.js';
 
-const drivers: Record<SandboxBackend, SandboxDriver> = {
+const drivers: Record<NativeSandboxBackend, SandboxDriver> = {
   bubblewrap: { probe: probeLinux, create: () => new IsolatedWorkspace() },
   seatbelt: seatbeltDriver, appcontainer: appContainerDriver, 'wsl-bubblewrap': wslDriver,
 };
@@ -34,6 +36,7 @@ const probeMessages: Record<SandboxReason, string> = {
   sandboxWslMissing: '系统缺少可用的 WSL 启动器。',
 };
 const backendLabels: Record<SandboxBackend, string> = {
+  plugin: 'QuickJS',
   bubblewrap: 'Bubblewrap', seatbelt: 'Seatbelt', appcontainer: 'AppContainer', 'wsl-bubblewrap': 'WSL · Bubblewrap',
 };
 
@@ -48,7 +51,7 @@ export function detectIsolationPlatform(): IsolationPlatform {
   return 'linux';
 }
 
-export function sandboxCandidates(platform: IsolationPlatform, mode: SandboxMode): SandboxBackend[] {
+export function sandboxCandidates(platform: IsolationPlatform, mode: SandboxMode): NativeSandboxBackend[] {
   switch (platform) {
     case 'windows': return mode === 'auto' ? ['appcontainer', 'wsl-bubblewrap'] : [mode === 'windows' ? 'appcontainer' : 'wsl-bubblewrap'];
     case 'linux': case 'wsl': return ['bubblewrap'];
@@ -87,7 +90,7 @@ export function probeIsolationBackend(projectRoot: string | null, mode: SandboxM
   return current;
 }
 
-async function verify(backend: SandboxBackend, distro?: string) {
+async function verify(backend: NativeSandboxBackend, distro?: string) {
   const key = probeKey(backend, distro);
   const cached = probeResults.get(key);
   if (cached && Date.now() < cached.until) return cached.reason;
@@ -113,7 +116,22 @@ export async function refreshIsolationBackend(projectRoot: string | null, mode: 
   return probeIsolationBackend(projectRoot, mode, distro);
 }
 
-export function createIsolatedWorkspace(backend: SandboxBackend, distro?: string) {
+export function projectSandbox(store: Store, project: Project | null, refresh?: false): IsolationBackendStatus;
+export function projectSandbox(store: Store, project: Project | null, refresh: true): IsolationBackendStatus | Promise<IsolationBackendStatus>;
+export function projectSandbox(store: Store, project: Project | null, refresh = false) {
+  const settings = store.settings();
+  const provider = project && chosenRuntime(store, project.id, 'sandbox');
+  if (provider) {
+    const current = status(detectIsolationPlatform(), settings.sandboxMode ?? 'auto', 'plugin', projectReason(project.root) ?? null);
+    current.plugin = { name: provider.name, revision: provider.revision, description: provider.component.description };
+    current.writableRoots = [];
+    return current;
+  }
+  const probe = refresh ? refreshIsolationBackend : probeIsolationBackend;
+  return probe(project?.root ?? null, settings.sandboxMode, settings.wslDistro);
+}
+
+export function createIsolatedWorkspace(backend: NativeSandboxBackend, distro?: string) {
   return backend === 'wsl-bubblewrap' ? wslDriver.create(distro) : drivers[backend].create();
 }
 
@@ -154,7 +172,7 @@ export function buildIsolationSnapshot(input: {
       },
       {
         kind: 'restricted-command', label: '受限 Agent 指令', isolated: backend.supported,
-        mechanism: backend.backend !== 'unsupported' && backend.supported ? backendLabels[backend.backend] : backend.reason ?? '',
+        mechanism: backend.plugin?.name ?? (backend.backend !== 'unsupported' && backend.supported ? backendLabels[backend.backend] : backend.reason ?? ''),
         networkScope: backend.supported ? '离线' : '未启用',
       },
     ],

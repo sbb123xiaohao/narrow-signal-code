@@ -30,6 +30,7 @@ import { installFeatures } from './feature-runtime.js';
 import { localeText } from './workbench-text.js';
 import { createConversation } from './conversation.js';
 import { ConversationMessages } from './conversation-messages.js';
+import { pluginViews, PluginScreen } from './plugin-views.js';
 import { Composer } from './composer.js';
 import { CommandPalette } from './command-palette.js';
 import { SessionActions } from './session-actions.js';
@@ -62,6 +63,9 @@ function Main() {
   const [core, setCore] = createSignal<Core>(initialCore);
   const [boot, setBoot] = createSignal<WorkspaceBoot>();
   const [overview, setOverview] = createSignal<Overview>();
+  const screens = createMemo(() => pluginViews(overview()));
+  const [pageKey, setPageKey] = createSignal('');
+  const [hiddenView, setHiddenView] = createSignal('');
   const components = createMemo(() => resolveComponents(overview()));
   const component = (name: ComponentName) => componentStyle(components(), name);
   const sessions = () => {
@@ -157,7 +161,32 @@ function Main() {
     toggleContext,
   } = turns;
   const busy = () => turns.busy() || Boolean(toolRun());
+  const pluginScreen = createMemo(() => {
+    const conversation = view();
+    if (!conversation) return;
+    const { main, pages } = screens();
+    const page = pages.find(item => item.key === pageKey());
+    if (page && !busy()) return page;
+    if (turns.failure() || conversation.pluginCalls.some(call => call.status === 'pending') ||
+        conversation.plans.some(plan => plan.status === 'pending') || conversation.edits.some(edit => edit.status === 'pending')) return;
+    return main?.key === hiddenView() ? undefined : main;
+  });
+  const pluginWorkspace = () => !loading() && !error() && pluginScreen()?.view.surface === 'workspace';
+  function openPluginPage(key: string) {
+    workspaceTools?.hidePopover();
+    setPalette(false);
+    setPanel(null);
+    setTodoOpen(false);
+    setMobileNav(false);
+    setPageKey(key);
+    if (!key) setHiddenView('');
+  }
+  function showBuiltinConversation() {
+    setPageKey('');
+    setHiddenView(screens().main?.key ?? '');
+  }
   async function sendPrompt() {
+    setPageKey('');
     if (core() === 'work' && !boot()?.project) await chooseProject();
     if (core() === 'work' && !boot()?.project) return;
     await turns.send();
@@ -262,6 +291,8 @@ function Main() {
         const sessionChanged = view()?.session.id !== session;
         showSession(conversation);
         if (sessionChanged) {
+          setPageKey('');
+          setHiddenView('');
           setTodoDraft('');
           setSelectedFile('');
           setSource('');
@@ -420,6 +451,7 @@ function Main() {
     if (navigationBlocked()) return;
     setPanel(null);
     await loadWorkspace(match.session);
+    showBuiltinConversation();
     if (match.message && view()?.session.id === match.session) requestAnimationFrame(() => {
       const message = document.getElementById('message-' + match.message);
       message?.scrollIntoView({ behavior: motionAllowed() ? 'smooth' : 'auto', block: 'center' });
@@ -632,6 +664,7 @@ function Main() {
       return search ? choices.filter(row => row.label.toLowerCase().includes(search)) : choices;
     }
     const rows = [
+      ...screens().pages.map(page => ({ kind: page.plugin, label: page.view.title, action: () => openPluginPage(page.key) })),
       ...((core() === 'work' ? boot()?.projects || [] : []).map(project => ({ kind: say('project'), label: project.name, action: () => { void changeProjectValue(project); } }))),
       ...((boot()?.sessions || []).map(session => ({ kind: say('sessions'), label: session.title || say('new'), action: () => { void selectSession(session.id); setPalette(false); } }))),
       ...savedModels().map(provider => ({ kind: say('model'), label: provider.model, action: () => { void selectProviderValue(provider.id); } })),
@@ -742,7 +775,7 @@ function Main() {
   });
 
   return <ComponentWidgets.Provider value={components}><div class="app-frame" data-core={core()} style={{ "--sidebar-width": sidebarOverride() ? sidebarWidth() + "px" : undefined, "--inspector-width": inspectorOverride() ? inspectorWidth() + "px" : undefined }}
-    classList={{ 'nav-open': mobileNav(), 'nav-collapsed': sidebarHidden() }}>
+    classList={{ 'nav-open': mobileNav(), 'nav-collapsed': sidebarHidden(), 'plugin-workspace': pluginWorkspace() }}>
     <Titlebar scope={titlebarScope()} plugins={overview()?.plugins??[]} theme={overview()?.themePlugin??''} label={key=>tr(key,key)}
       search={openPalette} settings={()=>void openPreferences()} start={
         <div class="topbar-start">
@@ -770,7 +803,7 @@ function Main() {
     <aside id="workspace-sidebar" class="sidebar" style={component('sidebar')} aria-label={say('workspace')}>
       <nav class="activity-rail" aria-label={say('workspace')}>
         <button class="rail-button" title={say('sessions')} aria-label={say('sessions')}
-          aria-pressed={!panel() && !todoOpen()} onClick={() => { setPanel(null); setTodoOpen(false); setSidebarHidden(false); }}>
+          aria-pressed={!panel() && !todoOpen() && !pageKey()} onClick={() => { setPageKey(''); setPanel(null); setTodoOpen(false); setSidebarHidden(false); }}>
           <MessagesSquare size={19} aria-hidden="true" />
         </button>
         <Show when={core() === 'work' && view()}>
@@ -784,6 +817,16 @@ function Main() {
           <Show when={boot()}>
             <button class="footer-link" data-feature="skills" onClick={() => openExtension('skills')}><BookOpen size={16} /><span>{tr('skills', 'Skills')}</span></button>
             <button class="footer-link" data-feature="plugins" onClick={() => openExtension('plugins')}><Puzzle size={16} /><span>{tr('plugins', '插件')}</span></button>
+            <Show when={screens().main}>{main =>
+              <button class="footer-link plugin-page-link" onClick={() => openPluginPage('')} title={main().plugin}>
+                <MessagesSquare size={16} /><span>{main().view.title}</span>
+              </button>
+            }</Show>
+            <For each={screens().pages}>{page =>
+              <button class="footer-link plugin-page-link" title={page.plugin} onClick={() => openPluginPage(page.key)}>
+                <Puzzle size={16} /><span>{page.view.title}</span>
+              </button>
+            }</For>
           </Show>
           <UsageSummary core={core()} locale={locale()} messages={view()?.messages || []} project={boot()?.usage} total={boot()?.coreUsage} live={streamUsage()} busy={busy()} disabled={!view()} />
         </div>
@@ -861,7 +904,7 @@ function Main() {
 
       <Show when={!loading()} fallback={<section class="loading-state"><span class="loading-mark"><span></span><span></span><span></span></span><p>{say('loading')}</p></section>}>
         <Show when={!error()} fallback={<section class="error-state"><div class="error-icon">!</div><h1>{say('failed')}</h1><p>{error()}</p><button class="button primary" onClick={() => void loadWorkspace()}>{tr('retry', '重试')}</button><button class="button quiet" onClick={() => openPreferences()}>{tr('settings', '设置')}</button></section>}>
-          <Show when={boot()?.project}>
+          <Show when={boot()?.project && !pluginWorkspace()}>
             <header class="conversation-heading" style={component('conversation-header')} classList={{ 'project-banner': core() === 'work' }}>
               <div class="conversation-location">
                 <Show when={core() === 'work'}>
@@ -889,7 +932,7 @@ function Main() {
           </Show>
           <div class="work-area">
             <section class="conversation-column">
-              <ConversationMessages view={view()} locale={locale()} approval={boot()?.settings.approval}
+              <Show when={pluginScreen()} keyed fallback={<ConversationMessages view={view()} locale={locale()} approval={boot()?.settings.approval}
                 emptyTitle={welcomeKey() ? tr(welcomeKey(), say('promptDaily')) : say('promptDaily')}
                 newMessages={newMessages()} busy={turns.busy()} stream={turns.stream()}
                 scrollRef={element => { canvas = element; }}
@@ -898,8 +941,18 @@ function Main() {
                 openModels={() => openPreferences('models')}
                 openReview={openReview} decidePlan={decidePlan} decidePluginCall={decidePluginCall}
                 activeTool={toolRun()} stopPluginCall={stopPluginCall}
-                notify={notify} say={say} tr={tr} />
-              <Show when={boot() && (boot()!.project || core() === 'work')}>
+                notify={notify} say={say} tr={tr} />}>{screen =>
+                <PluginScreen screen={screen} session={view()} core={core()} locale={locale()}
+                  dark={colorTheme() === 'dark'} stream={turns.stream()} busy={busy()} stop={turns.stop}
+                  close={() => screen.main ? showBuiltinConversation() : setPageKey('')}
+                  insert={text => {
+                    turns.editDraft([turns.draft(), text].filter(Boolean).join('\n'));
+                    if (pluginWorkspace() || screens().main?.view.surface === 'workspace') showBuiltinConversation();
+                    else setPageKey('');
+                    focusComposer();
+                  }} />
+              }</Show>
+              <Show when={!pluginWorkspace() && boot() && (boot()!.project || core() === 'work')}>
                 <Composer conversation={turns} core={core()} boot={boot()} overview={overview()} active={activeProvider()} models={savedModels()} updatingModel={updatingModel()}
                   appearanceRevision={appearanceRevision()} addModel={() => openPreferences('models-add')}
                   needProject={core() === 'work' && !boot()?.project}

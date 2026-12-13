@@ -249,9 +249,10 @@ export class SyncClient {
     if(action==='remove')return post('remove',{id:b.id});
     if(action==='push'){
       if(!project)throw new Problem(409,'project_required');
-      const v=store.view(project.id,nonempty(b.session,80));
-      const title=(v.session.title||project.name).slice(0,150);
-      const backup={version:1,core,title,messages:v.messages.map(m=>({role:m.role,text:m.text,created:m.created,origin:m.origin??m.id,input:m.input,output:m.output,cost:m.cost,model:m.model,duration:m.duration,cache:m.cache})),tasks:v.tasks.map(t=>({text:t.text,done:Boolean(t.done)}))};
+      const session=store.getSession(project.id,nonempty(b.session,80));
+      const title=(session.title||project.name).slice(0,150);
+      const messages=store.history(session.id,false,false,true);
+      const backup={version:1,core,title,messages:messages.map(m=>({role:m.role,text:m.text,created:m.created,origin:m.origin??m.id,input:m.input,output:m.output,cost:m.cost,model:m.model,duration:m.duration,cache:m.cache})),tasks:store.tasks(session.id).map(t=>({text:t.text,done:Boolean(t.done)}))};
       return post('put',{title,backup});
     }
     if(action==='pull'){

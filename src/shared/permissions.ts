@@ -1,7 +1,7 @@
 import type { Core, Project } from './contracts.js';
 
 export type PermissionDecision = 'allow' | 'ask' | 'deny';
-export type PermissionSource = 'builtin' | 'user' | 'project' | 'session' | 'migrated';
+export type PermissionSource = 'builtin' | 'user' | 'project' | 'session' | 'migrated' | 'plugin';
 export type ApprovalAction = 'once' | 'session' | 'always' | 'deny';
 export type AuditDecision = ApprovalAction | 'auto_allow' | 'auto_deny';
 export const approvalModes = ['manual', 'auto', 'full'] as const;
@@ -92,7 +92,8 @@ export type IsolationPlatform = 'windows' | 'linux' | 'wsl' | 'macos' | 'other';
 export const sandboxModes = ['auto', 'windows', 'wsl'] as const;
 export type SandboxMode = typeof sandboxModes[number];
 export const sandboxBackends = ['bubblewrap', 'seatbelt', 'appcontainer', 'wsl-bubblewrap'] as const;
-export type SandboxBackend = typeof sandboxBackends[number];
+export type NativeSandboxBackend = typeof sandboxBackends[number];
+export type SandboxBackend = NativeSandboxBackend | 'plugin';
 export type SandboxReason = 'sandboxSelectProject' | 'sandboxProjectRequired' | 'sandboxDaily' | 'sandboxUnsupported' |
   'sandboxCpu' | 'sandboxProbeFailed' | 'sandboxProbePending' | 'sandboxBubblewrapMissing' |
   'sandboxSeatbeltMissing' | 'sandboxLauncherMissing' | 'sandboxWslMissing';
@@ -101,6 +102,7 @@ export interface IsolationBackendStatus {
   platform: IsolationPlatform;
   supported: boolean;
   backend: SandboxBackend | 'unsupported';
+  plugin?: { name: string; revision: string; description: string };
   wslDistro?: string;
   mode: SandboxMode;
   reason: string | null;

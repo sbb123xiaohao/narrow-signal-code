@@ -71,6 +71,7 @@ export interface PluginManifest {
   theme?: PluginTheme;
   customization?: Customization;
   runtime?: Partial<import('./runtime-components.js').RuntimeComponents>;
+  pages?: import('./runtime-components.js').PluginPage[];
   skills?: PluginSkill[];
 }
 

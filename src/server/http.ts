@@ -1,4 +1,4 @@
-import { chooseRuntime, chosenRuntime, runtimeBindings } from './runtime-components.js';
+import { chooseRuntime, modelAdapter, pluginRevision, runtimeBindings } from './runtime-components.js';
 import http from 'node:http';
 import fs from 'node:fs';
 import path from 'node:path';
@@ -44,7 +44,7 @@ import type { UpdateControl } from './update-control.js';
 import { openWorkspace } from './workspace-runtime.js';
 import type { WorkspaceLease } from './workspace-runtime.js';
 import { editRecoveryConflicts, ensureEditRecovery } from './edit-batches.js';
-import { detectIsolationPlatform, probeIsolationBackend, refreshIsolationBackend } from './isolation.js';
+import { detectIsolationPlatform, projectSandbox } from './isolation.js';
 import { listWslDistributions, startWslDistribution } from './isolation-wsl.js';
 import { ChatGptPlan } from './chatgpt-plan.js';
 import type { ChatGptProtection } from './chatgpt-plan-store.js';
@@ -120,7 +120,7 @@ async function startWorkspaceServer(workspace:Awaited<ReturnType<typeof openWork
       const wasmWorker=route==='/ocr/worker.min.js'||route==='/pdf-assets/pdf.worker.min.mjs';
       res.setHeader('Content-Security-Policy',"default-src 'self'; script-src 'self'"+(wasmWorker?" 'wasm-unsafe-eval'":"")+
         "; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; media-src 'self' blob:; connect-src 'self'; object-src 'none'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'");
-      if(route==='/titlebar-widget.html'||route==='/component-widget.html'){
+      if(route==='/titlebar-widget.html'||route==='/component-widget.html'||route==='/plugin-view.html'){
         res.removeHeader('X-Frame-Options');
         res.setHeader('Content-Security-Policy',"sandbox allow-scripts; default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src data:; base-uri 'none'; form-action 'none'; frame-ancestors 'self'");
       }
@@ -201,7 +201,7 @@ async function startWorkspaceServer(workspace:Awaited<ReturnType<typeof openWork
         timer.unref();
         controllers.add(ac);
         res.once('close',()=>{if(!res.writableEnded)ac.abort();});
-        try {return await withProvider(provider,keys,chatGpt,ac.signal,(key,signal)=>generateText(provider,key,system,text,signal,project ? chosenRuntime(store, project.id, 'model')?.component : undefined));}
+        try {return await withProvider(provider,keys,chatGpt,ac.signal,(key,signal)=>generateText(provider,key,system,text,signal,project ? modelAdapter(store, project.id) : undefined));}
         finally {clearTimeout(timer);controllers.delete(ac);}
       }
       const method=req.method;
@@ -258,11 +258,12 @@ async function startWorkspaceServer(workspace:Awaited<ReturnType<typeof openWork
         const allUsage=includeWorkspace||url.searchParams.get('usage')==='core'
           ? (allProjects.length===1&&allProjects[0].id===project?.id?usage:store.usage()) : undefined;
         const boot: WorkspaceBoot={core,project,projects,sessions,settings:settingsView(settings),
+          pluginRevision:project ? pluginRevision(store, project.id) : undefined,
           usage,coreUsage:allUsage,
           nativePicker:core==='work'&&Boolean(o.pickDirectory),webSearchAvailable:webSearchAvailable(),
           nativeTerminal:core==='work'&&Boolean(o.openTerminal),modelKeyStorage:o.modelVault?.supported()??false,
           connections,
-          ...(core==='work' ? { restrictedCommands:probeIsolationBackend(project?.root??null,settings.sandboxMode,settings.wslDistro) } : {}),
+          ...(core==='work' ? { restrictedCommands:projectSandbox(store, project) } : {}),
           desktopShortcuts:o.desktopShortcuts?.read(),syncRevision:sync.live.revision,version,...(core==='work'&&project?{editRecovery:editRecoveryConflicts(store,project.id)}:{})};
         if(!includeWorkspace) return json(res,boot);
         const snapshot: WorkspaceSnapshot={boot};
@@ -291,12 +292,12 @@ async function startWorkspaceServer(workspace:Awaited<ReturnType<typeof openWork
         if(route==='/api/connections')return json(res,(await connectionState(core)).connections);
         if(route==='/api/sandbox/status') {
           if(core!=='work')throw new Problem(400,'core_mode');
-          return json(res,await refreshIsolationBackend(project?.root??null,store.settings().sandboxMode,store.settings().wslDistro));
+          return json(res,await projectSandbox(store, project, true));
         }
         if(route==='/api/permissions') {
           const requestedSession=url.searchParams.get('session');
           const session=project&&requestedSession ? store.getSession(project.id,nonempty(requestedSession,80)).id : undefined;
-          const backend=core==='work'?await refreshIsolationBackend(project?.root??null,store.settings().sandboxMode,store.settings().wslDistro):undefined;
+          const backend=core==='work'?await projectSandbox(store, project, true):undefined;
           if(res.destroyed)return;
           return json(res,plugins.permissions.snapshot(project,session,Boolean(o.openTerminal),backend));
         }
@@ -384,7 +385,7 @@ async function startWorkspaceServer(workspace:Awaited<ReturnType<typeof openWork
         const saved=profiles.find(v=>v.id===p.id&&v.base===p.base);
         const key=b.key?str(b.key,6000):(copiedModelKey(profiles,p,b.copyKeyFrom)
           ??(saved?tokenFor(p):p.env?process.env[p.env]??'':''));
-        return json(res,await modelCatalog(p,key,project ? chosenRuntime(store, project.id, 'model')?.component : undefined));
+        return json(res,await modelCatalog(p,key,project ? modelAdapter(store, project.id) : undefined));
       }
       }
       if(method==='POST' && (route==='/api/provider/account'||
@@ -444,7 +445,8 @@ async function startWorkspaceServer(workspace:Awaited<ReturnType<typeof openWork
         if(route==='/api/sync/activity'){
           const id=url.searchParams.get('session');
           const session=id?store.getSession(project.id,id):undefined;
-          return json(res,{revision:sync.live.revision,sessionUpdated:session?.updated,status:session?sync.live.state(session.id):undefined});
+          return json(res,{revision:sync.live.revision,pluginRevision:pluginRevision(store,project.id),
+            sessionUpdated:session?.updated,status:session?sync.live.state(session.id):undefined});
         }
         if(route==='/api/schedules')return json(res,schedules.list(core,project.id));
         if(route==='/api/schedule/runs')return json(res,schedules.runs(core,project.id,nonempty(url.searchParams.get('id'),80)));
@@ -536,7 +538,7 @@ async function startWorkspaceServer(workspace:Awaited<ReturnType<typeof openWork
         throw new Problem(400,'invalid_input');
       }
       if(route==='/api/plugin/runtime') {
-        chooseRuntime(store,project.id,b.selections,()=>plugins.list(project.id));
+        chooseRuntime(store,project.id,b.selections,()=>plugins.list(project.id),core);
         return json(res,{ok:true});
       }
       if(route==='/api/plugin') {
@@ -636,7 +638,7 @@ async function startWorkspaceServer(workspace:Awaited<ReturnType<typeof openWork
         const settings=store.settings(),provider=settings.providers.find(p=>p.id===settings.active)!;
         const request={store,plugins,project,session,raw:b as Prompt,settings,provider};
         const checkSandbox=()=>core==='work'&&b.mode==='build'&&b.restrictedCommands===true
-          ?refreshIsolationBackend(project.root,settings.sandboxMode,settings.wslDistro):undefined;
+          ?projectSandbox(store, project, true):undefined;
         if(route.endsWith('/context')){
           const sandbox=await checkSandbox();
           return json(res,context({...request,sandbox}));

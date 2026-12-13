@@ -453,6 +453,59 @@ try {
     remindersReopened:false, scheduleHistoryKept:true, dueReminderShown:true,
   });
 
+  // Use the actual draft, manager and provider picker so example code cannot drift from the runtime.
+  const extensions = await browser.newPage({viewport:{width:1280,height:840}});
+  extensions.setDefaultTimeout(10_000);
+  extensions.on('pageerror', error => errors.push(error.message));
+  await knownPreferences(extensions);
+  await extensions.goto(service.address+'/daily');
+  await extensions.locator('#prompt').waitFor();
+  const openRuntime = async () => {
+    await openPreferences(extensions);
+    await extensions.locator('#modal .preftab[data-v=runtime]').click();
+  };
+  await openRuntime();
+  await extensions.locator('#runtime-components-form [data-act=plugin-list]').click();
+  await extensions.locator('.plugin-developer-actions summary').click();
+  await extensions.locator('[data-act=plugin-runtime-example]').click();
+  const example = JSON.parse(await extensions.locator('#plugin-save textarea').inputValue());
+  assert.equal(example.runtime.sandbox,undefined);
+  await extensions.locator('#plugin-save button.primary').click();
+  const exampleRow = extensions.locator('.plugin-row').filter({hasText:example.id});
+  await exampleRow.locator('[data-act=plugin-enable]').click();
+  await exampleRow.locator('[data-act=plugin-disable]').waitFor();
+  await extensions.keyboard.press('Escape');
+  await extensions.locator('[data-feature=tools]').click();
+  await extensions.locator('.plugin-page-link').filter({hasText:example.pages[0].title}).click();
+  const screen = extensions.frameLocator('.plugin-screen iframe');
+  await screen.locator('textarea').fill('First\nSecond');
+  assert.equal(await extensions.locator('#prompt').count(),0);
+  assert.equal(await extensions.locator('#workspace-sidebar').isVisible(),false);
+  await screen.locator('button').click();
+  await extensions.locator('.plugin-screen header button').nth(1).click();
+  assert.equal(await extensions.locator('#prompt').inputValue(),'1. First\n2. Second');
+  await openRuntime();
+  const components = extensions.locator('#runtime-components-form');
+  assert.equal(await components.locator('[name=sandbox]').count(),0);
+  await components.locator('select[name="service:trim"]').selectOption(example.id);
+  await components.locator('select[name=ui]').selectOption(example.id);
+  await components.locator('button.primary').click();
+  await screen.locator('article').first().waitFor({state:'attached'});
+  assert.equal((await api('daily','overview')).runtimePlugins['service:trim'],example.id);
+  await extensions.keyboard.press('Escape');
+  assert.equal(await extensions.locator('.plugin-screen iframe').getAttribute('sandbox'),'allow-scripts');
+  assert.equal(await extensions.locator('.message-scroll').count(),0);
+  await extensions.locator('.plugin-screen header button').first().click();
+  await extensions.locator('.message-scroll').waitFor();
+  await extensions.locator('[data-feature=tools]').click();
+  await extensions.locator('.plugin-page-link').filter({hasText:example.runtime.ui.title}).click();
+  await screen.locator('article').first().waitFor();
+  const selected = (await api('daily','overview')).plugins.find(p=>p.manifest.id===example.id);
+  await api('daily','plugin',{action:'disable',id:example.id,revision:selected.revision});
+  await extensions.locator('.plugin-screen').waitFor({state:'detached'});
+  assert.equal(await extensions.locator('.plugin-page-link').count(),0);
+  await extensions.close();
+
   assert.deepEqual(errors,[]);
   console.log('Core browser regression passed: workspace isolation, model selection, plugin and skill workflows, scheduling dialogs and reminder delivery.');
 } finally {

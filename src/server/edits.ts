@@ -4,6 +4,7 @@ import { readSource, renameName } from './files.js';
 import { ensureEditRecovery, prepareEditBatch, recoverEditBatches, writeEditBatch } from './edit-batches.js';
 import { previewMerge, resolveMerge } from './file-merge.js';
 import type { Store } from './store.js';
+import { approvalPolicy } from './runtime-components.js';
 
 const transitions = {
   apply: { from: 'pending', to: 'applied' },
@@ -106,7 +107,7 @@ export function checkTaskEditRejection(root: string, edits: ReviewedFile[]) {
   for (const edit of edits) checkRejection(root, edit, exact.has(edit.path));
 }
 
-export function reviewEdits(store: Store, root: string, session: string, body: Record<string, unknown>, batch: boolean) {
+export function reviewEdits(store: Store, root: string, session: string, body: Record<string, unknown>, batch: boolean, automatic = false) {
   const id = nonempty(body.id, 80);
   const action = nonempty(body.action, 12);
   const merging = action === 'merge' && !batch;
@@ -135,6 +136,13 @@ export function reviewEdits(store: Store, root: string, session: string, body: R
     const {selected:rows,exact}=selectedEdits(store,session,id,ids);
     if(rows.some(edit=>edit.status!==from&&edit.status!==to))throw new Problem(409,'changed');
     const pending=rows.filter(edit=>edit.status===from);
+    if (decision === 'apply' && pending.length) {
+      const mode = store.settings().approval;
+      const policy = approvalPolicy(store, project, 'work', mode, mode === 'manual' ? 'ask' : 'allow',
+        { operation: 'edit', paths: pending.map(edit => edit.path) });
+      if (policy.decision === 'deny') throw new Problem(403, 'permission_denied');
+      if (automatic && policy.decision === 'ask') return;
+    }
     if(decision==='reject'){
       for(const edit of pending)checkRejection(root,edit,exact.has(edit.path));
       save(pending);

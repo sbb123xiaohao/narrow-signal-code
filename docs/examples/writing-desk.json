@@ -1,0 +1,29 @@
+{
+  "format": "nuvora-plugin-v1",
+  "id": "writing-desk",
+  "name": "写作台",
+  "version": "1.0.0",
+  "description": "在“更多”中打开写作台。可选用本插件的 Agent 循环，通过 /统计 在本机统计字符。字符统计服务可独立更换。",
+  "modes": ["chat", "plan", "build"],
+  "tools": [],
+  "pages": [
+    {
+      "id": "draft",
+      "title": "写作台",
+      "surface": "workspace",
+      "html": "<h1>写作台</h1><label for='draft'>写下想法</label><textarea id='draft' rows='12'></textarea><button>整理成润色请求</button>",
+      "css": "main{max-width:42rem;margin:2rem auto;padding:0 1.5rem}h1{font-size:1.4rem}textarea{display:block;width:100%;box-sizing:border-box;padding:1rem;margin:.5rem 0 1rem;border:1px solid #8888;border-radius:.5rem;resize:vertical}button{border:none;background:#23584e;color:white;border-radius:.5rem;padding:.5rem 1rem;cursor:pointer}",
+      "script": "const input = document.getElementById('draft'); document.querySelector('button').onclick = () => { const text = input.value.trim(); narrowSignal.proposeDraft(text ? '保留原意，帮我润色以下文字。\\n\\n' + text : ''); };"
+    }
+  ],
+  "runtime": {
+    "service:count": {
+      "code": "return Array.from(args.replace(/\\s/g, '')).length;"
+    },
+    "agentLoop": {
+      "maxSteps": 1,
+      "uses": ["count"],
+      "code": "const match = /^\\/统计(?:\\s+|$)/.exec(args.text); if (!match) return {action:'model'}; const body = args.text.slice(match[0].length); const count = services.count ? services.count(body) : Array.from(body).length; return {action:'reply',text:'字符数为 ' + count};"
+    }
+  }
+}

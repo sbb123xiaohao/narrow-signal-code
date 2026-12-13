@@ -6,6 +6,7 @@ export function pluginLabels(plugin: PluginManifest, translate: (key: string) =>
   if (plugin.tools.length) keys.push('pluginCatalogTool');
   if (plugin.skills?.length) keys.push('skills');
   if (plugin.runtime) keys.push('runtimeComponents');
+  if (plugin.pages) keys.push('pluginPages');
   if (plugin.titlebar) keys.push('pluginTitlebar');
   if (plugin.customization?.components && Object.keys(plugin.customization.components).length) keys.push('pluginWidgets');
   if (plugin.theme || (plugin.customization && Object.keys(plugin.customization)

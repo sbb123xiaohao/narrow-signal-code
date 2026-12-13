@@ -3,11 +3,12 @@ import os from 'node:os';
 import path from 'node:path';
 import { createHash, randomUUID } from 'node:crypto';
 import { Problem, commandEditLimit, type Edit, type Project } from '../shared/contracts.js';
-import { sandboxBackends, type SandboxBackend } from '../shared/permissions.js';
+import { sandboxBackends, type IsolationBackendStatus, type SandboxBackend } from '../shared/permissions.js';
 import type { InstalledPlugin, PluginArguments } from '../shared/plugins.js';
-import { checkedPath, exactFileName, renameName } from './files.js';
-import { createIsolatedWorkspace, refreshIsolationBackend } from './isolation.js';
-import type { SandboxOutput } from './isolation-runtime.js';
+import { checkedPath, exactFileName, FILE_LIMIT, renameName } from './files.js';
+import { createIsolatedWorkspace, projectSandbox } from './isolation.js';
+import { outputLimit, type SandboxOutput } from './isolation-runtime.js';
+import { chosenRuntime, componentObject } from './runtime-components.js';
 import { populateProject, readProjectFile, type ProjectFile, type SandboxSnapshot } from './sandbox-files.js';
 import type { Store } from './store.js';
 
@@ -48,26 +49,32 @@ export const workCommands: InstalledPlugin = {
 
 export function restrictedCommandBackend(revision: string): SandboxBackend | undefined {
   if (revision === workCommands.revision) return 'bubblewrap';
+  if (revision.startsWith(workCommands.revision + ':plugin:') && /:(?:[0-9a-f-]{36}|[0-9a-f]{64})$/.test(revision)) return 'plugin';
   if (revision.startsWith(workCommands.revision + ':wsl-bubblewrap:') && /:[0-9a-f]{64}$/.test(revision))
     return 'wsl-bubblewrap';
   return sandboxBackends.find(backend => revision === workCommands.revision + ':' + backend);
 }
 
-function commandRevision(backend: SandboxBackend, distro?: string) {
+function commandRevision(backend: SandboxBackend, distro?: string, plugin?: IsolationBackendStatus['plugin']) {
   const revision = workCommands.revision + ':' + backend;
+  if (backend === 'plugin') {
+    if (!plugin) throw new Problem(409, 'isolation_changed');
+    return revision + ':' + plugin.revision;
+  }
   return backend === 'wsl-bubblewrap' && distro
     ? revision + ':' + createHash('sha256').update(distro).digest('hex')
     : revision;
 }
 
-export function restrictedToolFor(backend: SandboxBackend, distro?: string): InstalledPlugin {
+export function restrictedToolFor(backend: SandboxBackend, distro?: string, plugin?: IsolationBackendStatus['plugin']): InstalledPlugin {
   const [tool] = workCommands.manifest.tools;
   const environment = backend === 'appcontainer' ? 'Use a Windows executable (.exe) or call node, git, or python directly when installed.' :
     backend === 'seatbelt' ? 'Use a macOS system executable or call an installed node, git, or python directly. The command cannot start subprocesses.' :
       'Use Linux executables and Linux paths.';
   return {
-    ...workCommands, revision: commandRevision(backend, distro),
-    manifest: { ...workCommands.manifest, tools: [{ ...tool, description: tool.description + ' ' + environment }] },
+    ...workCommands, revision: commandRevision(backend, distro, plugin),
+    manifest: { ...workCommands.manifest, name: plugin?.name ?? workCommands.manifest.name,
+      tools: [{ ...tool, description: plugin?.description ?? tool.description + ' ' + environment }] },
   };
 }
 
@@ -174,6 +181,30 @@ export function recordCommandResult(store: Store, project: Project, session: str
     editIds: changes.editIds };
 }
 
+function runVirtualCommand(store: Store, project: Project, revision: string,
+  command: NonNullable<ReturnType<typeof parseRestrictedCommand>>, signal?: AbortSignal): CommandRun {
+  const provider = chosenRuntime(store, project.id, 'sandbox');
+  if (!provider || provider.revision !== revision) throw new Problem(409, 'isolation_changed');
+  const seed = populateProject(project.root, undefined, signal, 1_500_000);
+  const files = new Map([...seed.originals].map(([name, file]) => [name, file.text]));
+  const reply = componentObject('sandbox', provider.invoke({
+    program: command.program, argv: command.args, timeoutMs: command.timeoutMs,
+    files: Object.fromEntries(files), omitted: seed.omitted,
+  }, 512_000));
+  const { code, stdout = '', stderr = '', changes = [] } = reply;
+  if (typeof code !== 'number' || !Number.isSafeInteger(code) || typeof stdout !== 'string' || typeof stderr !== 'string' ||
+      Buffer.byteLength(stdout) + Buffer.byteLength(stderr) > outputLimit ||
+      !Array.isArray(changes) || changes.length > commandEditLimit) throw new Problem(422, 'runtime_failed', 'sandbox');
+  // Only return a diff against files present in this exact, bounded snapshot.
+  for (const item of changes) {
+    const { path, content } = componentObject('sandbox', item);
+    if (typeof path !== 'string' || !files.has(path) || typeof content !== 'string' ||
+        content.includes('\0') || Buffer.byteLength(content) > FILE_LIMIT) throw new Problem(422, 'runtime_failed', 'sandbox');
+    files.set(path, content);
+  }
+  return { seed, output: { code, stdout, stderr, result: { files, modes: new Map(), omitted: false } } };
+}
+
 export async function runProjectCommand(store: Store, project: Project, args: PluginArguments,
                                         signal: AbortSignal | undefined, approvedRevision: string,
                                         canRun?: () => boolean): Promise<CommandRun> {
@@ -183,17 +214,22 @@ export async function runProjectCommand(store: Store, project: Project, args: Pl
   const settings = store.settings();
   const mode = settings.sandboxMode;
   const distro = settings.wslDistro;
-  const backend = await refreshIsolationBackend(project.root, mode, distro);
+  const backend = await projectSandbox(store, project, true);
   if (signal?.aborted) throw new Problem(409, 'tool_cancelled');
   if (!backend.supported || backend.backend === 'unsupported') throw new Problem(403, 'isolation_unavailable', backend.reason ?? undefined);
   const current = store.settings();
   const savedRevision = approvedRevision === workCommands.revision ? commandRevision('bubblewrap') : approvedRevision;
-  if (savedRevision !== commandRevision(backend.backend, distro) || mode !== current.sandboxMode ||
+  if (savedRevision !== commandRevision(backend.backend, distro, backend.plugin) || mode !== current.sandboxMode ||
+      chosenRuntime(store, project.id, 'sandbox')?.revision !== backend.plugin?.revision ||
       (backend.backend === 'wsl-bubblewrap' && (distro ?? '') !== (current.wslDistro ?? '')))
     throw new Problem(409, 'isolation_changed');
   if (path.relative(project.root, fs.realpathSync.native(project.root)) ||
       project.root === path.parse(project.root).root || project.root === os.homedir()) {
     throw new Problem(403, 'isolated_project_required');
+  }
+  if (backend.backend === 'plugin') {
+    if (canRun && !canRun()) throw new Problem(409, 'operation_permission_changed');
+    return runVirtualCommand(store, project, backend.plugin!.revision, command, signal);
   }
   const sandbox = createIsolatedWorkspace(backend.backend, distro);
   try {

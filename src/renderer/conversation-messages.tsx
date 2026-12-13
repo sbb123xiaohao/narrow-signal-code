@@ -260,10 +260,10 @@ export function ConversationMessages(props: MessageProps) {
                 <small>{tr('nodeRuntimeWarning', '批准后插件将以当前用户权限运行真实代码，可读写文件、联网、执行命令并读取环境变量。')}</small>
               </Show>
               <Show when={call.oneTimeOnly}>
-                <small>{tr('restrictedCommandScope', '在离线项目副本中运行，文件改动遵循当前审批模式。')}</small>
+                <small>{call.sandboxBackend === 'plugin' ? t('runtimeSandboxScope') : tr('restrictedCommandScope', '在离线项目副本中运行，文件改动遵循当前审批模式。')}</small>
                 <Show when={call.sandboxBackend}>{backend => <small>{sandboxBackendLabel(backend())}</small>}</Show>
               </Show>
-              <Show when={call.toolExecutor}><small>{tr('runtimeToolExecutor', '工具执行器')} · {call.toolExecutor}</small></Show>
+              <Show when={call.toolExecutor}><small>{tr('runtimeToolExecutor', '工具执行器')} · {call.toolExecutor} · QuickJS</small></Show>
               <Show when={call.target}><small>{call.target}</small></Show>
               <pre>{JSON.stringify(call.args, null, 2)}</pre>
               <Show when={call.files.length}>

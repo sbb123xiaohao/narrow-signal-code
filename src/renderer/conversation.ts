@@ -198,7 +198,7 @@ export function createConversation(host: ConversationHost) {
     const submittedDraft = draft(), text = submittedDraft.trim();
     if (!session || (!text && !taskForPrompt())) return;
     const provider = host.activeProvider();
-    if (!provider?.model) {
+    if (!provider || (!provider.model && !host.overview()?.runtimePlugins?.agentLoop)) {
       setFailure({ message: host.missingModel(), model: true });
       host.notify(host.missingModel());
       host.openModels();
@@ -248,6 +248,10 @@ export function createConversation(host: ConversationHost) {
       const frame = (line: string) => {
         if (!line.trim()) return;
         const value = JSON.parse(line);
+        if (value.event === 'step') {
+          setStream('');
+          setStreamUsage(undefined);
+        }
         if (value.event === 'delta') setStream((text) => text + (value.data.text || ''));
         if (value.event === 'usage') setStreamUsage(value.data);
         if (value.event === 'done') {

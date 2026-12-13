@@ -184,6 +184,21 @@
 .workspace-tools .usage-summary summary:hover { background: var(--surface-hover); }
 .workspace-tools .usage-summary-body { max-height: min(40dvh, 250px); }
 .workspace-tools .footer-link, .compose-options .footer-link { border-radius: var(--radius-control); }
+.workspace-tools .plugin-page-link span, .plugin-screen header span {
+  min-width: 0; overflow: hidden; white-space: nowrap; text-overflow: ellipsis;
+}
+.plugin-screen { display: flex; flex: 1; flex-direction: column; min-height: 0; padding-block: var(--space-2); }
+.plugin-screen header {
+  display: flex; align-items: center; gap: var(--space-2); padding-bottom: var(--space-2);
+  color: var(--muted); font-size: var(--text-label);
+}
+.plugin-screen header span { flex: 1; }
+.plugin-screen header button { flex: none; }
+.plugin-screen iframe { flex: 1; width: 100%; min-height: 0; border: 0; border-radius: var(--radius-md); }
+.plugin-workspace > .sidebar, .plugin-workspace .topbar .desktop-menu,
+.plugin-workspace .topbar .mobile-menu, .plugin-workspace > .mobile-scrim { display: none; }
+.plugin-workspace > .main-stage { grid-column: 1 / -1; margin: 0; border-radius: initial; border: 0; }
+.plugin-workspace .conversation-column { width: 100%; padding-inline: var(--space-3); }
 
 .main-stage {
   grid-column: 2;
