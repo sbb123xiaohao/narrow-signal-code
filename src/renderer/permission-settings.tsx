@@ -8,6 +8,7 @@ import type {
   PermissionSource,
 } from '../shared/permissions.js';
 import { permissionDecisions, permissionTargetLimit } from '../shared/permissions.js';
+import { workspaceToolSource } from '../shared/plugins.js';
 import { api } from '../web/ui.js';
 import {sandboxBackendLabel,sandboxDescription,sandboxModeLabel,sandboxPlatformLabel,sandboxStatusLabel} from '../web/sandbox-labels.js';
 
@@ -236,10 +237,13 @@ export function PermissionSettings(props: Props) {
             <Show when={data().project}>
               <section class="permission-block">
                 <h4>{say('permRulesTitle', '工具权限规则')}</h4>
+                <Show when={data().core === 'work'}>
+                  <p class="hint">{t('projectExploration')} · <code>{workspaceToolSource}</code> · {t('workspaceRead')}</p>
+                </Show>
                 <form class="permission-rule-form" onSubmit={(e) => void saveRule(e)}>
                   <input
                     type="text"
-                    placeholder={say('permPluginPlaceholder', '插件 ID（如 text-stats）')}
+                    placeholder={say('permPluginPlaceholder', '工具来源 ID（如 text-stats）')}
                     value={plugin()}
                     onInput={(e) => setPlugin(e.currentTarget.value)}
                   />

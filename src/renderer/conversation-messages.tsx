@@ -2,7 +2,7 @@ import { ComponentWidget, useComponentStyle } from './component-widgets.js';
 import { For, Show } from 'solid-js';
 import { BarChart3, Check, Copy, FileCode2, ListTodo, Puzzle, ShieldCheck } from 'lucide-solid';
 import type { SessionView } from '../shared/contracts.js';
-import type { PluginCall } from '../shared/plugins.js';
+import { workspaceToolSource, type PluginCall } from '../shared/plugins.js';
 import type { ApprovalMode } from '../shared/permissions.js';
 import { markdown } from '../web/ui.js';
 import { taskReview } from '../web/tasks.js';
@@ -26,7 +26,10 @@ interface MessageProps {
   scrollRef(element: HTMLDivElement): void;
   openReview(): void;
   decidePlan(id: string, accept: boolean): Promise<void>;
-  decidePluginCall(call: PluginCall, action: 'approve' | 'reject' | 'once' | 'session' | 'always' | 'deny'): Promise<void>;
+  decidePluginCall(call: PluginCall, action: 'approve' | 'reject' | 'once' | 'session' | 'always' | 'deny', resume?:boolean): Promise<void>;
+  resume(message:string):void;
+  addReadTarget(call:PluginCall):void;
+  readTargets:Map<string,string>;
   activeTool?: string;
   stopPluginCall(id: string): Promise<void>;
   notify(message: string): void;
@@ -62,6 +65,19 @@ export function ConversationMessages(props: MessageProps) {
       .writeText(text)
       .then(() => props.notify(tr('copied', '已复制')))
       .catch(() => props.notify(tr('error', '复制失败')));
+  }
+  const resumeScope=()=>{
+    const resume=view()?.agent?.resume;
+    if (!resume) return '';
+    return [t(resume.mode),...resume.files,...resume.pluginIds,resume.workChecks && t('workChecks'),
+      resume.webSearch && t('webSearchTool'),resume.restrictedCommands && t('resumeSandbox')].filter(Boolean).join(' · ');
+  };
+  function readVersion(call:PluginCall) {
+    if (call.status!=='done' || call.toolExecutor || !call.target?.startsWith('workspace:read-lines:') || !call.output) return;
+    try {
+      const {version}=JSON.parse(call.output);
+      if (typeof version==='string' && /^[0-9a-f]{64}$/.test(version)) return version;
+    } catch { return; }
   }
   function formatToolOutput(text: string) {
     try {
@@ -246,14 +262,15 @@ export function ConversationMessages(props: MessageProps) {
           {(call) => (
             <section class="tool-review">
               <div class="tool-review-heading">
-                <Puzzle size={15} />
+                <Show when={call.plugin === workspaceToolSource} fallback={<Puzzle size={15} />}><FileCode2 size={15} /></Show>
                 <strong>{call.oneTimeOnly ? tr('restrictedCommandRequest', '受限指令请求')
+                  : call.plugin === workspaceToolSource ? t('projectExploration')
                   : call.target === 'web:brave' ? t('webSearchTool') : tr('toolApproval', '插件请求')}</strong>
                 <span>
                   {call.plugin} / {call.tool}
                 </span>
               </div>
-              <p>{call.name}</p>
+              <Show when={call.plugin !== workspaceToolSource}><p>{call.name}</p></Show>
               <Show when={call.target?.startsWith('workspace:')}><p class="hint">{t('workspaceRead')}</p></Show>
               <Show when={call.runtime === 'mcp' || call.runtime === 'openclaw'}><p class="hint">{call.runtime === 'mcp' ? 'MCP' : 'OpenClaw'} · {t('executionExternal')}. {t('externalToolWarning')}</p></Show>
               <Show when={call.runtime === 'node'}>
@@ -275,6 +292,9 @@ export function ConversationMessages(props: MessageProps) {
                 <Show when={call.effectiveScope}><span>{tr('callScope', '范围：')}{call.effectiveScope}</span></Show>
                 <span>{tr('callValidity', '时效：')}{call.expiresAt ? new Date(call.expiresAt).toLocaleTimeString() : tr('callOnce', '仅本次调用')}</span>
               </div>
+              <Show when={view()?.agent?.resume?.lastApproval===call.id}>
+                <small>{t('resumeScope')} {resumeScope()}</small>
+              </Show>
               <Show when={props.activeTool !== call.id} fallback={
                 <div class="review-actions">
                   <span role="status">{tr('toolExecuting', '正在执行')}</span>
@@ -292,6 +312,10 @@ export function ConversationMessages(props: MessageProps) {
                   <button class="button quiet compact" disabled={busy() || Boolean(props.activeTool)} onClick={() => void props.decidePluginCall(call, 'always')}>
                     {tr('allowAlways', '始终允许')}
                   </button>
+                </Show>
+                <Show when={view()?.agent?.resume?.lastApproval===call.id}>
+                  <button class="button quiet compact" disabled={busy() || Boolean(props.activeTool)}
+                    onClick={()=>void props.decidePluginCall(call,'once',true)}>{t('approveResume')}</button>
                 </Show>
                 <button class="button primary compact" disabled={busy() || Boolean(props.activeTool)} onClick={() => void props.decidePluginCall(call, 'once')}>
                   <Check size={14} />
@@ -318,9 +342,9 @@ export function ConversationMessages(props: MessageProps) {
           {(call) => (
             <section class="tool-result">
               <div>
-                <Puzzle size={14} />
+                <Show when={call.plugin === workspaceToolSource} fallback={<Puzzle size={14} />}><FileCode2 size={14} /></Show>
                 <strong>
-                  {call.plugin} / {call.tool}
+                  {call.plugin === workspaceToolSource ? t('projectExploration') : call.plugin} / {call.tool}
                 </strong>
                 <span>
                   {call.status === 'done'
@@ -330,8 +354,19 @@ export function ConversationMessages(props: MessageProps) {
                       : tr('error', '执行失败')}
                 </span>
               </div>
+              <Show when={call.toolExecutor}><small>{t('runtimeToolExecutor')} · {call.toolExecutor}</small></Show>
               <Show when={call.error}><p class="hint">{err(call.error!)}</p></Show>
               <Show when={call.output}><pre>{formatToolOutput(call.output!)}</pre></Show>
+              <Show when={readVersion(call)}>{version=>
+                <div class="read-target">
+                  <button class="subtle-link" disabled={busy() || props.readTargets.get(String(call.args.path))===call.id}
+                    onClick={()=>props.addReadTarget(call)}>
+                    {t(props.readTargets.get(String(call.args.path))===call.id ? 'readAttached' : 'readAttach')}
+                  </button>
+                  <small title={version()}>{String(call.args.path)} · SHA-256 {version().slice(0,12)}</small>
+                  <small>{t('readAttachHelp')}</small>
+                </div>
+              }</Show>
               <Show when={call.status === 'done' || (call.oneTimeOnly && call.status === 'failed')}>
                 <button class="subtle-link" data-act="plugin-continue" data-v={call.id}>
                   {t(call.status === 'failed' ? 'commandFix' : 'pluginContinue')}
@@ -341,6 +376,27 @@ export function ConversationMessages(props: MessageProps) {
           )}
         </For>
       </Show>
+      <Show when={view()?.agent}>{agent=>
+        <Show when={agent().changed || agent().checks.length || agent().resume?.ready}>
+          <section class="agent-progress">
+            <Show when={agent().changed || agent().checks.length}>
+              <strong>{t('verification')}</strong>
+              <For each={agent().checks}>{check=>
+                <div><span>{t('check.'+check.status)}{check.outdated ? ' · '+t('check.old') : ''}</span> <code>{check.command}</code></div>
+              }</For>
+              <Show when={!agent().checks.some(check=>!check.outdated && check.status!=='unverified')}>
+                <small>{t('check.none')}</small>
+              </Show>
+            </Show>
+            <Show when={agent().resume?.ready}>
+              <button class="button quiet compact" disabled={busy()||Boolean(props.activeTool)} onClick={()=>props.resume(agent().message)}>
+                {t('resumeTask')}
+              </button>
+              <small>{t('resumeScope')} {resumeScope()}</small>
+            </Show>
+          </section>
+        </Show>
+      }</Show>
     </div>
   );
 }

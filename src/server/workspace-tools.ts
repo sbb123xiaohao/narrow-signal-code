@@ -1,10 +1,10 @@
 import path from 'node:path';
 import { setImmediate } from 'node:timers/promises';
-import { Problem } from '../shared/contracts.js';
+import { Problem, type Mode } from '../shared/contracts.js';
 import { lineDiff } from '../shared/line-diff.js';
-import { workspaceOperations, type PluginArguments, type PluginManifest, type PluginParameter,
+import { workspaceOperations, workspaceToolSource, type PluginArguments, type PluginParameter,
   type PluginTool, type WorkspaceOperation } from '../shared/plugins.js';
-import { FILE_LIMIT, isWorkspacePath, readSource, scan } from './files.js';
+import { digest, FILE_LIMIT, isWorkspacePath, readSource, scan } from './files.js';
 
 function param(description: string, required = false, type: PluginParameter['type'] = 'string'): PluginParameter {
   return { type, required, description };
@@ -40,24 +40,23 @@ export function workspaceTool(workspace: WorkspaceOperation, id: string): Plugin
   return { id, files: 'workspace', workspace, description, parameters };
 }
 
-export const explorer: PluginManifest = {
-  format: 'nuvora-plugin-v2', id: 'project-explorer', version: '1.0.0', name: 'Project Explorer · 项目探索',
-  description: '只读浏览目录、查找文件、分段阅读、搜索文本、查找符号与引用、比较文件。Read and search indexed project files, including files outside the selected context.',
-  modes: ['plan','build'], tools: workspaceOperations.map(op => workspaceTool(op, op)),
+export const projectTools = {
+  id: workspaceToolSource, name: 'Project exploration · 项目探索', revision: 'workspace-1',
+  modes: ['plan','build'] as Mode[], tools: workspaceOperations.map(op => workspaceTool(op, op)),
 };
 
-export const investigationLoop: PluginManifest = {
-  format: 'nuvora-plugin-v1', id: 'investigation-loop', version: '1.0.0', name: 'Investigation Loop · 多步调查',
-  description: '工具成功后继续调查，最多 4 次模型请求。启用后在功能组件中选择 Agent 循环。Continue after successful tools for up to four model requests. Select separately in Agent Loop.',
-  modes: ['plan','build'], tools: [],
-  runtime: { agentLoop: { maxSteps: 4, code: `
-    if (args.step && (!args.previous.receipts.length || args.previous.receipts.some(r => r.status !== 'done')))
-      return {action:'stop'};
-    return {action:'model', instruction: args.step + 1 === args.maxSteps
-      ? 'Finish now using recorded evidence. Do not request more tools. State any unresolved questions.'
-      : 'Use selected tools as needed. Avoid repeating completed requests. Cite paths and line numbers where available.'};
-  ` } },
-};
+// Keep the fixed tool signatures in the reusable prompt prefix. The full
+// schemas are available to custom loops and shared with argument validation.
+const signatures = projectTools.tools.map(tool => {
+  const params = Object.entries(tool.parameters).filter(([key]) => key !== 'cursor')
+    .map(([key, spec]) => key + (spec.required ? '' : '?'));
+  return tool.id + '(' + params.join(',') + ')';
+});
+export const explorationInstructions =
+  'Read-only indexed project tools (optional ?, next → cursor): ' + signatures.join(' ') +
+  '. Use relative paths, globs, 1-based lines, literal text and lexical symbols. Request via final fenced nuvora JSON ' +
+  JSON.stringify({plugins:[{plugin:projectTools.id,tool:'read-lines',args:{path:'file'}}]}) +
+  '. Wait for approved results. Avoid repeated calls. Cite paths and lines.';
 
 const validPath = (value: unknown) => typeof value === 'string' && isWorkspacePath(value);
 const validLine = (value: unknown) => typeof value === 'number' && Number.isSafeInteger(value) && value > 0;
@@ -92,7 +91,8 @@ export async function runWorkspaceTool(root: string, op: WorkspaceOperation, arg
   let bytes = 0, skipped = 0;
   // Receipts outlive the approval card. Include the request so multiple reads
   // in the same turn can still be attributed to the correct files.
-  const page = (next?: string) => ({ request: args, results, next, skipped, indexTruncated: index.truncated });
+  let version:string|undefined;
+  const page = (next?: string) => ({ request: args, ...(version ? {version} : {}), results, next, skipped, indexTruncated: index.truncated });
   function add(item: unknown) {
     bytes += Buffer.byteLength(JSON.stringify(item)) + 1;
     if (results.length >= 64 || bytes > 12_000) return false;
@@ -122,6 +122,7 @@ export async function runWorkspaceTool(root: string, op: WorkspaceOperation, arg
   }
   if (op === 'read-lines' || op === 'list-symbols' || op === 'compare-files') {
     const source = read(args.path);
+    if (op==='read-lines') version=digest(source);
     let rows: {line: number; text: string; kind?: string}[];
     if (op === 'compare-files') {
       const changes = lineDiff(source, read(args.other));

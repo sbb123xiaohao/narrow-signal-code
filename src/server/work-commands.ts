@@ -22,6 +22,7 @@ export function commandInputSchema(backend?: SandboxBackend) {
     properties: {
       program: {type:'string', description:'Executable name or path inside the sandbox'},
       argv: {type:'array', items:{type:'string'}, maxItems:64, description:'One string per literal argument, or [] for no arguments'},
+      verify: {type:'boolean', description:'Set true for a test or validation command. Report results and repair failures.'},
       timeoutMs: {type:'integer', minimum:minimumTimeout, maximum:maximumTimeout(backend), default:defaultTimeout(backend)},
     },
   };
@@ -78,10 +79,16 @@ export function restrictedToolFor(backend: SandboxBackend, distro?: string, plug
   };
 }
 
+export function isVerificationCall(value:unknown) {
+  const call=value as {plugin?:unknown;tool?:unknown;args?:{verify?:unknown}}|null;
+  return call?.plugin===workCommands.manifest.id && call.tool===workCommands.manifest.tools[0].id && call.args?.verify===true;
+}
+
 export function parseRestrictedCommand(value: unknown, backend?: SandboxBackend) {
   if (!value || typeof value !== 'object' || Array.isArray(value) ||
-      Object.keys(value).some(key => !['program', 'argv', 'timeoutMs'].includes(key))) return;
-  const {program, argv, timeoutMs} = value as PluginArguments;
+      Object.keys(value).some(key => !['program', 'argv', 'timeoutMs', 'verify'].includes(key))) return;
+  const {program, argv, timeoutMs, verify} = value as PluginArguments;
+  if (verify!==undefined && typeof verify!=='boolean') return;
   if (typeof program !== 'string' || !program.trim() || program.trim() !== program ||
       program.length > 500 || program.includes('\0') ||
       (timeoutMs !== undefined && (typeof timeoutMs !== 'number' || !Number.isInteger(timeoutMs) ||

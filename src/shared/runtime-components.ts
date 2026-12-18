@@ -23,6 +23,7 @@ export interface RuntimeComponents {
   model: Partial<ScriptProvider> & { path?: string; modelsPath?: string; response?: 'stream' | 'json'; protocol?: 'compatible' | 'anthropic' | 'opencode' };
   tools: ScriptProvider & { targets?: ToolTarget[] };
   agentLoop: ScriptProvider & { maxSteps?: number };
+  patch: ScriptProvider;
   approval: ScriptProvider;
   sandbox: ScriptProvider & { description: string };
   sessionLog: ScriptProvider;
@@ -87,6 +88,7 @@ const validators: Record<BuiltinKind, (spec: unknown) => void> = {
     checkScript(code, 'agentLoop');
     if (maxSteps !== undefined && (typeof maxSteps !== 'number' || !Number.isInteger(maxSteps) || maxSteps < 1 || maxSteps > 8)) invalid('agentLoop');
   },
+  patch: spec => checkScript(record(spec, ['code'], 'patch').code, 'patch'),
   approval: spec => checkScript(record(spec, ['code'], 'approval').code, 'approval'),
   sandbox(spec) {
     const { code, description } = record(spec, ['code','description'], 'sandbox');
@@ -119,7 +121,7 @@ export function availableRuntimeKinds(manifests: { runtime?: Partial<RuntimeComp
   return [...runtimeKinds, ...new Set(services.sort())];
 }
 
-export const supportsRuntime = (core: Core, kind: RuntimeKind) => kind !== 'sandbox' || core === 'work';
+export const supportsRuntime = (core: Core, kind: RuntimeKind) => !['patch','sandbox'].includes(kind) || core === 'work';
 
 export function readRuntimeComponents(value: unknown): Partial<RuntimeComponents> {
   if (!value || typeof value !== 'object' || Array.isArray(value) || !Object.keys(value).length) invalid('components');

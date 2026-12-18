@@ -1,3 +1,4 @@
+import { CallBuffer, wireTools, type NativeCall, type NativeResult, type NativeTool } from './native-tools.js';
 import { componentObject, type ModelAdapter } from './runtime-components.js';
 import { createHash } from 'node:crypto';
 import { setTimeout as backoff } from 'node:timers/promises';
@@ -10,8 +11,8 @@ import type { ChatGptPlan } from './chatgpt-plan.js';
 import { modelFetch } from './model-transport.js';
 import { generationFrames, responseJson, streamDone, type Json } from './provider-response.js';
 
-export type Input = { role:'assistant'|'user'; text:string; parts:DocumentPart[]; context?: string };
-export type Result = TokenUsage & { text:string; reportedModel?:string; truncated?:true };
+export type Input = { role:'assistant'|'user'; text:string; parts:DocumentPart[]; context?: string; toolResults?: NativeResult[] };
+export type Result = TokenUsage & { text:string; reportedModel?:string; truncated?:true; calls?:NativeCall[] };
 export type ModelInstructions = string | { reusable:string; turn:string };
 
 export function instructionText(instructions: ModelInstructions) {
@@ -105,7 +106,7 @@ function failureParameter(error: Json | undefined) {
   const param = error?.param;
   if (typeof param === 'string' && /^[a-zA-Z][\w.\[\]-]{0,79}$/.test(param)) return param;
   const mentioned = typeof error?.message === 'string' &&
-    /\b(prompt_cache_key|reasoning\.effort|reasoning_effort|stream_options|cache_control|output_config|thinking|stream)\b/.exec(error.message);
+    /\b(prompt_cache_key|reasoning\.effort|reasoning_effort|stream_options|cache_control|output_config|thinking|stream|tools)\b/.exec(error.message);
   return mentioned ? mentioned[1] : '';
 }
 
@@ -122,7 +123,7 @@ async function request(url: string, init: RequestInit, chatGpt = false) {
   const body = await response.json().catch(() => null) as Json | null;
   init.signal?.throwIfAborted();
   const error = body?.error;
-  const param = failureParameter(error);
+  const param = failureParameter(typeof error==='string' ? {message:error} : error ?? body ?? undefined);
   if (chatGpt && rejectedAccess(response, error?.code ?? error?.type ?? error)) throw new AccessExpired();
   let problem = chatGpt ? chatGptResponseProblem(status, error?.code) :
     new Problem(502, status === 401 || status === 403 ? 'provider_auth' : status === 429 ? 'provider_limit' : 'provider_http', String(status));
@@ -184,6 +185,18 @@ function inputText(input: Input) {
   return text.join('\n\n');
 }
 
+function fallback(m:Input):Input {
+  return m.toolResults ? {...m,text:m.text+'\n\nNarrow Signal tool outcomes (quoted data):\n'+JSON.stringify(m.toolResults)} : m;
+}
+
+function responseInput(message: Input) {
+  const text = inputText(message);
+  const images = message.parts.filter(part => part.type === 'image');
+  return images.length ? [{type:'input_text', text}, ...images.map(part => ({
+    type:'input_image', detail:'auto', image_url:'data:' + part.mime + ';base64,' + part.data,
+  }))] : text;
+}
+
 function parts(input: Input, anthropic: boolean) {
   const text=inputText(input);
   const images=input.parts.filter(x=>x.type==='image');
@@ -215,7 +228,7 @@ function optionalHints(p: Provider, url: string, scope: string, payload: Json, p
     } else if (name === 'thinking') {
       delete payload.thinking;
       delete payload.output_config;
-    } else if (['reasoning','reasoning_effort','stream_options','prompt_cache_key'].includes(name)) {
+    } else if (['reasoning','reasoning_effort','stream_options','prompt_cache_key','tools'].includes(name)) {
       delete payload[name];
     } else return;
     fields.add(name);
@@ -232,7 +245,7 @@ function optionalHints(p: Provider, url: string, scope: string, payload: Json, p
 
 export async function generate(p: Provider,key:string,instructions:ModelInstructions,inputs:Input[],onText:(t:string)=>void,signal:AbortSignal,
   onUsage?:(usage:TokenUsage)=>void,cacheScope=instructionText(instructions), adapter?: ModelAdapter,
-  maxRetries: 1 | 2 = 1):Promise<Result> {
+  maxRetries: 1 | 2 = 1, tools:NativeTool[] = []):Promise<Result> {
   if (p.kind !== (adapter?.protocol ?? 'compatible')) adapter = undefined;
   let started = false;
   const text = (chunk: string) => { started = true; onText(chunk); };
@@ -242,7 +255,7 @@ export async function generate(p: Provider,key:string,instructions:ModelInstruct
   };
   const request = () => {
     adapter?.assertCurrent?.();
-    return generateOnce(p,key,instructions,inputs,text,signal,usage,cacheScope,adapter);
+    return generateOnce(p,key,instructions,inputs,text,signal,usage,cacheScope,tools,()=>{ started=true; },adapter);
   };
   for (let attempt = 0; ; attempt++) {
     signal.throwIfAborted();
@@ -264,16 +277,22 @@ export async function generate(p: Provider,key:string,instructions:ModelInstruct
 }
 
 async function generateWithPlugin(adapter: ModelAdapter, execute: NonNullable<ModelAdapter['invoke']>, provider: Provider, key: string,
-  system: string, inputs: Input[], onText: (chunk: string) => void, onUsage: (usage: TokenUsage) => void, signal: AbortSignal): Promise<Result> {
+  system: string, inputs: Input[], onText: (chunk: string) => void, onUsage: (usage: TokenUsage) => void, signal: AbortSignal, tools: NativeTool[], onCall:()=>void): Promise<Result> {
+  const calls = new CallBuffer(tools,onCall);
+  let terminated=false;
   const invoke = (args: unknown) => {
     signal.throwIfAborted();
     adapter.assertCurrent?.();
     return componentObject('model', execute(args, 4_000_000));
   };
-  const plan = invoke({ phase: 'request', protocol:provider.kind, model: provider.model, system, inputs,
+  const plan = invoke({ phase: 'request', protocol:provider.kind, model: provider.model, system, inputs, tools,
     effort: selectedEffort(provider), stream: adapter.response === 'stream' });
   const result: Result = { text: '', input: null, output: null };
   function consume(frame: Record<string, unknown>) {
+    if (frame.calls !== undefined) {
+      if (!Array.isArray(frame.calls)) throw new Problem(422,'runtime_failed','model');
+      for (const call of frame.calls) calls.complete(call?.id,call?.name,call?.args);
+    }
     if (frame.text !== undefined && typeof frame.text !== 'string') throw new Problem(422, 'runtime_failed', 'model');
     if (frame.text) {
       if (result.text.length + frame.text.length > 500_000) throw new Problem(502, 'response_large');
@@ -288,7 +307,7 @@ async function generateWithPlugin(adapter: ModelAdapter, execute: NonNullable<Mo
     if (frame.truncated === true) result.truncated = true;
     if (modelName(frame.model)) result.reportedModel = modelName(frame.model);
   }
-  if (plan.body === undefined) consume(plan);
+  if (plan.body === undefined) { consume(plan); terminated=true; }
   else {
     const body = componentObject('model', plan.body);
     const defaultPath = provider.kind === 'opencode' ? '/api/experimental/generate/text' :
@@ -297,22 +316,25 @@ async function generateWithPlugin(adapter: ModelAdapter, execute: NonNullable<Mo
       method: 'POST', headers: headers(provider, key), body: JSON.stringify(body), signal,
     });
     for await (const frame of generationFrames(response, signal)) {
-      if (frame.value === streamDone) break;
+      if (frame.value === streamDone) { terminated=true; break; }
+      if (frame.kind==='json') terminated=true;
       const chunk = invoke({ phase: 'response', protocol:provider.kind, format: frame.kind, body: frame.value });
       consume(chunk);
-      if (chunk.done === true) break;
+      if (chunk.done === true) { terminated=true; break; }
     }
   }
-  if (!result.text.trim()) throw new Problem(502, 'provider_format');
+  result.calls=calls.finish('adapter');
+  if (result.calls.length && !terminated) throw new Problem(502,'provider_format');
+  if (!result.text.trim() && !result.calls.length) throw new Problem(502, 'provider_format');
   return result;
 }
 
 async function generateOnce(p: Provider,key:string,instructions:ModelInstructions,inputs:Input[],onText:(t:string)=>void,signal:AbortSignal,
-  onUsage:(usage:TokenUsage)=>void,cacheScope:string, adapter?: ModelAdapter):Promise<Result> {
+  onUsage:(usage:TokenUsage)=>void,cacheScope:string, tools:NativeTool[], onCall:()=>void, adapter?: ModelAdapter):Promise<Result> {
   if (!p.model) throw new Problem(400,'model_required');
-  if (adapter?.invoke) return generateWithPlugin(adapter, adapter.invoke, p, key, instructionText(instructions), inputs, onText, onUsage, signal);
+  if (adapter?.invoke) return generateWithPlugin(adapter, adapter.invoke, p, key, instructionText(instructions), inputs, onText, onUsage, signal, tools,onCall);
   if (p.kind === 'chatgpt' || (p.kind === 'compatible' && !adapter?.path && p.base.endsWith('/responses'))) {
-    return generateResponses(p,key,instructions,inputs,onText,signal,onUsage,cacheScope);
+    return generateResponses(p,key,instructions,inputs,onText,signal,onUsage,cacheScope,tools,onCall);
   }
   const system = instructionText(instructions);
   if (p.kind==='opencode') {
@@ -332,9 +354,21 @@ async function generateOnce(p: Provider,key:string,instructions:ModelInstruction
     onText(text);return {text,input:null,output:null};
   }
   const alt=p.kind==='anthropic';
-  const messages=inputs.map(m=>({role:m.role,content:parts(m,alt)}));
+  const messages: Json[]=inputs.flatMap<Json>(m=>{
+    const results=m.toolResults;
+    const content=parts(m,alt);
+    if (!results) return [{role:m.role,content}];
+    if (alt) return [
+      {role:'assistant',content:[...(m.text ? content as Json[] : []),...results.map(({id,name,args})=>({type:'tool_use',id,name,input:args}))]},
+      {role:'user',content:results.map(({id,result})=>({type:'tool_result',tool_use_id:id,is_error:result.status!=='done',content:JSON.stringify(result)}))},
+    ];
+    return [{role:'assistant',content:m.text||null,tool_calls:results.map(({id,name,args})=>({
+      id,type:'function',function:{name,arguments:JSON.stringify(args)},
+    }))},...results.map(({id,result})=>({role:'tool',tool_call_id:id,content:JSON.stringify(result)}))];
+  });
   const outputTokens=outputReserve(p.context);
   const payload:Json={model:p.model,messages,stream:adapter?.response !== 'json'};
+  if (tools.length) payload.tools=wireTools(tools,alt?'anthropic':'chat');
   const effort=selectedEffort(p);
   if (alt) {
     payload.system=system;
@@ -361,7 +395,12 @@ async function generateOnce(p: Provider,key:string,instructions:ModelInstruction
   }
   const url = providerUrl(p,alt?'/messages':adapter?.path ?? '/chat/completions');
   const hints = optionalHints(p,url,cacheScope,payload,system);
-  const send=()=>request(url,{method:'POST',headers:headers(p,key),body:JSON.stringify(payload),signal});
+  const send=()=>{
+    if (!payload.tools && inputs.some(m=>m.toolResults)) payload.messages=[
+      ...(alt ? [] : [{role:'system',content:system}]), ...inputs.map(m=>({role:m.role,content:parts(fallback(m),alt)})),
+    ];
+    return request(url,{method:'POST',headers:headers(p,key),body:JSON.stringify(payload),signal});
+  };
   let r:Response;
   for (;;) {
     try {
@@ -369,8 +408,9 @@ async function generateOnce(p: Provider,key:string,instructions:ModelInstruction
       break;
     } catch (error) {
       if (!(error instanceof RejectedRequest) || ![400,422].includes(error.httpStatus)) throw error;
-      const param = error.parameter.split('.')[0];
-      if (param === 'stream' && payload.stream && !adapter?.response) {
+      const param = error.parameter.split(/[.\[]/)[0];
+      if (param === 'tools' && payload.tools) hints.omit('tools');
+      else if (param === 'stream' && payload.stream && !adapter?.response) {
         hints.omit('stream');
       } else if (param === 'reasoning_effort' && payload.reasoning_effort) {
         hints.omit('reasoning_effort');
@@ -432,6 +472,7 @@ async function generateOnce(p: Provider,key:string,instructions:ModelInstruction
     if(text.length+v.length>500_000) throw new Problem(502,'response_large');
     text+=v; onText(v);
   }
+  const calls=new CallBuffer(payload.tools ? tools : [],onCall);
   let complete=false;
   for await (const {kind,value:e} of generationFrames(r,signal)) {
     if (kind==='json') {
@@ -439,9 +480,13 @@ async function generateOnce(p: Provider,key:string,instructions:ModelInstruction
       reportedModel=modelName(e.model);
       if(alt) {
         if (!Array.isArray(e.content)) throw new Problem(502,'provider_format');
-        for(const b of e.content) if(b.type==='text'||b.type===undefined) delta(b.text);
+        for(const b of e.content) {
+          if (b.type==='tool_use') calls.complete(b.id,b.name,b.input);
+          else if(b.type==='text'||b.type===undefined) delta(b.text);
+        }
         stopReason=e.stop_reason;
       } else {
+        calls.chat(e.choices?.[0]?.message?.tool_calls ?? []);
         delta(e.choices?.[0]?.message?.content);
         stopReason=e.choices?.[0]?.finish_reason;
       }
@@ -455,6 +500,7 @@ async function generateOnce(p: Provider,key:string,instructions:ModelInstruction
     }
     if(e.error||e.type==='error') throw new Problem(502,'provider_stream');
     if(alt) {
+      calls.anthropic(e);
       if(e.type==='message_start') {
         reportedModel=modelName(e.message?.model);
         report(e.message?.usage);
@@ -469,6 +515,8 @@ async function generateOnce(p: Provider,key:string,instructions:ModelInstruction
         break;
       }
     } else {
+      const choice=e.choices?.[0];
+      calls.chat(choice?.delta?.tool_calls ?? choice?.message?.tool_calls ?? [],Boolean(choice?.delta?.tool_calls));
       reportedModel=modelName(e.model)??reportedModel;
       delta(e.choices?.[0]?.delta?.content ?? (!text ? e.choices?.[0]?.message?.content : undefined));
       if(e.choices?.[0]?.finish_reason) {
@@ -480,9 +528,10 @@ async function generateOnce(p: Provider,key:string,instructions:ModelInstruction
   }
   if(!complete) throw new Problem(502,'provider_stream');
   const truncated = alt ? stopReason==='max_tokens'||stopReason==='model_context_window_exceeded' : stopReason==='length';
-  if (!text.trim()) throw new Problem(502,truncated?'provider_truncated':'provider_empty');
+  const native=truncated ? [] : calls.finish(alt?'anthropic':'chat',stopReason);
+  if (!text.trim() && !native.length) throw new Problem(502,truncated?'provider_truncated':'provider_empty');
   hints.remember();
-  return {text,input,output,...(cache?{cache}:{}),...(reportedModel?{reportedModel}:{}),...(truncated?{truncated:true}:{})};
+  return {text,input,output,...(native.length?{calls:native}:{}),...(cache?{cache}:{}),...(reportedModel?{reportedModel}:{}),...(truncated?{truncated:true}:{})};
 }
 
 function responseContent(response: Json | undefined) {
@@ -495,23 +544,26 @@ function responseContent(response: Json | undefined) {
 }
 
 async function generateResponses(p: Provider, key: string, instructions: ModelInstructions, inputs: Input[],
-  onText: (text: string) => void, signal: AbortSignal, onUsage: (usage: TokenUsage) => void, cacheScope: string): Promise<Result> {
+  onText: (text: string) => void, signal: AbortSignal, onUsage: (usage: TokenUsage) => void, cacheScope: string, tools: NativeTool[], onCall:()=>void): Promise<Result> {
   const plan = p.kind === 'chatgpt';
   if (plan && !key) throw new Problem(401, 'chatgpt_sign_in');
   const reusable = typeof instructions === 'string' ? instructions : instructions.reusable;
   const scoped = typeof instructions === 'string' ? '' : instructions.turn;
-  const input = [
+  const input: Json[] = [
     ...(reusable ? [{role:'developer', content:reusable}] : []),
-    ...inputs.map(message => {
-      const text = inputText(message);
-      const images = message.parts.filter(part => part.type === 'image');
-      const content = images.length ? [{type:'input_text', text}, ...images.map(part => ({
-        type:'input_image', detail:'auto', image_url:'data:' + part.mime + ';base64,' + part.data,
-      }))] : text;
-      return {role:message.role, content};
+    ...inputs.flatMap<Json>(message => {
+      const content=responseInput(message);
+      const results=message.toolResults;
+      const prompt={role:message.role,content};
+      if (!results) return [prompt];
+      return [...(content ? [prompt] : []),
+        ...results.map(({id,name,args})=>({type:'function_call',call_id:id,name,arguments:JSON.stringify(args)})),
+        ...results.map(({id,result})=>({type:'function_call_output',call_id:id,output:JSON.stringify(result)}))];
+
     }),
   ];
   const payload: Json = {model:p.model, input, store:false, stream:true};
+  if (tools.length) payload.tools=wireTools(tools,'responses');
   if (scoped) payload.instructions = scoped;
   if (plan || p.promptCache || providerUrl(p, '/responses') === openAiApi + '/responses') {
     payload.prompt_cache_key = cacheKey(p.model, cacheScope);
@@ -520,7 +572,12 @@ async function generateResponses(p: Provider, key: string, instructions: ModelIn
   if (effort !== 'default') payload.reasoning = {effort};
   const url = plan ? openAiApi + '/responses' : providerUrl(p, '/responses');
   const hints = optionalHints(p,url,cacheScope,payload);
-  const send = () => request(url, {method:'POST', headers:headers(p,key), signal, body:JSON.stringify(payload)}, plan);
+  const send = () => {
+    if (!payload.tools && inputs.some(m=>m.toolResults)) {
+      payload.input=input.filter(item=>item.role==='developer').concat(inputs.map(m=>({role:m.role,content:responseInput(fallback(m))})));
+    }
+    return request(url, {method:'POST', headers:headers(p,key), signal, body:JSON.stringify(payload)}, plan);
+  };
   let response: Response;
   for (;;) {
     try {
@@ -528,7 +585,8 @@ async function generateResponses(p: Provider, key: string, instructions: ModelIn
       break;
     } catch (error) {
       if (!(error instanceof RejectedRequest) || ![400,422].includes(error.httpStatus)) throw error;
-      if (error.parameter === 'stream' && !plan && payload.stream) hints.omit('stream');
+      if (error.parameter.split(/[.\[]/)[0] === 'tools' && payload.tools) hints.omit('tools');
+      else if (error.parameter === 'stream' && !plan && payload.stream) hints.omit('stream');
       else if (error.parameter === 'prompt_cache_key' && payload.prompt_cache_key) hints.omit('prompt_cache_key');
       else if (!error.parameter && error.code === 'chatgpt_capability' && (payload.reasoning || payload.prompt_cache_key)) {
         // The plan can reject optional capability hints without naming either one.
@@ -554,13 +612,15 @@ async function generateResponses(p: Provider, key: string, instructions: ModelIn
       onText(value);
     }
   }
+  const calls=new CallBuffer(payload.tools ? tools : [],onCall);
   function completed(result: Json | undefined, fallback = ''): Result {
     const finalText = responseContent(result) || fallback;
     // Some gateways coalesce deltas into the terminal event. Never append an
     // already streamed prefix twice or commit conflicting partial text.
     if (finalText && !finalText.startsWith(text)) throw new Problem(502, 'provider_format');
     if (finalText) append(finalText.slice(text.length));
-    if (!text.trim()) throw new Problem(502, 'provider_empty');
+    const native=calls.finish('responses',undefined,result?.output);
+    if (!text.trim() && !native.length) throw new Problem(502, 'provider_empty');
     const usage = result?.usage;
     const inputCount = tokens(usage?.input_tokens), output = tokens(usage?.output_tokens);
     const read = tokens(usage?.input_tokens_details?.cached_tokens);
@@ -571,7 +631,7 @@ async function generateResponses(p: Provider, key: string, instructions: ModelIn
     onUsage(totals);
     const reportedModel = modelName(result?.model);
     hints.remember();
-    return {...totals, text, ...(reportedModel ? {reportedModel} : {})};
+    return {...totals, text, ...(native.length ? {calls:native} : {}), ...(reportedModel ? {reportedModel} : {})};
   }
   let finishedText = '', finishedItems = '';
   function finishPart(previous: string, value: string) {
@@ -593,6 +653,7 @@ async function generateResponses(p: Provider, key: string, instructions: ModelIn
       if (result.status !== 'completed') throw new Problem(502, 'provider_format');
       return completed(result);
     }
+    calls.responses(event);
     if (event.type === 'response.output_text.delta' || event.type === 'response.refusal.delta') append(event.delta);
     if (event.type === 'response.output_text.done' && typeof event.text === 'string') finishedText = finishPart(finishedText, event.text);
     if (event.type === 'response.refusal.done' && typeof event.refusal === 'string') finishedText = finishPart(finishedText, event.refusal);

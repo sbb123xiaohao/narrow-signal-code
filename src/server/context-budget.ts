@@ -19,7 +19,7 @@ export function planContext(system: string, history: Input[], current: Input, pr
   const attachments = partsCost(current.parts.slice(0, split));
   const files = partsCost(current.parts.slice(split));
   const fixed = instructions + draft + attachments + files;
-  const costs = history.map(message => textCost(message.text) + partsCost(message.parts) + (message.context ? textCost(message.context) : 0));
+  const costs = history.map(message => textCost(message.text) + partsCost(message.parts) + (message.toolResults ? textCost(JSON.stringify(message.toolResults)) : 0) + (message.context ? textCost(message.context) : 0));
   const totalHistory = costs.reduce((sum, cost) => sum + cost, 0);
   let retainedHistory = totalHistory;
   let first = 0;

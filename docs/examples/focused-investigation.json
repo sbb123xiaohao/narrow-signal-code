@@ -1,0 +1,15 @@
+{
+  "format": "nuvora-plugin-v1",
+  "id": "focused-investigation",
+  "name": "Focused investigation · 聚焦调查",
+  "version": "1.0.0",
+  "description": "Limit work to two steps. Use /outline <path> to request a file outline first. 文件大纲命令会先申请只读操作，最多运行两步。",
+  "modes": ["plan", "build"],
+  "tools": [],
+  "runtime": {
+    "agentLoop": {
+      "maxSteps": 2,
+      "code": "if (args.step) { const results = args.previous.receipts; if (!results.length || results.some(r => r.status !== 'done')) return {action:'stop'}; return {action:'model', instruction:'Summarize the evidence with paths and lines. Do not request further tools.'}; }\nconst outline = args.tools.find(t => t.workspace === 'list-symbols');\nif (outline && args.text.startsWith('/outline ')) return {action:'tools', calls:[{plugin:outline.plugin, tool:outline.tool, args:{path:args.text.slice(9).trim()}}]};\nreturn {action:'model'};"
+    }
+  }
+}

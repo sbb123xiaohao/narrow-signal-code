@@ -1,0 +1,14 @@
+{
+  "format": "nuvora-plugin-v1",
+  "id": "single-patch",
+  "name": "Single patch · 单处补丁",
+  "version": "1.0.0",
+  "description": "Accept a single literal replacement per file, including exact line endings. 每个文件仅允许一处替换，换行符也须一致。",
+  "modes": ["build"],
+  "tools": [],
+  "runtime": {
+    "patch": {
+      "code": "const {source, patches} = args;\nif (patches.length !== 1) return {conflict:true};\nconst {oldText,newText} = patches[0];\nconst at = source.indexOf(oldText);\nif (at < 0 || at !== source.lastIndexOf(oldText)) return {conflict:true};\nreturn {content:source.slice(0,at) + newText + source.slice(at + oldText.length)};"
+    }
+  }
+}

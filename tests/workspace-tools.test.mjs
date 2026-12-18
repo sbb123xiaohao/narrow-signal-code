@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { explorer, workspaceTarget, runWorkspaceTool } from '../dist/server/workspace-tools.js';
+import { projectTools, workspaceTarget, runWorkspaceTool } from '../dist/server/workspace-tools.js';
 import { manifest } from '../dist/server/plugins.js';
 
 function project(t) {
@@ -84,7 +84,8 @@ test('workspace manifests use host-defined schemas and reject chat, scripts and 
   const normalized=manifest(sample);
   assert.equal(normalized.tools[0].parameters.path.required,true);
   assert.deepEqual(manifest(normalized),normalized);
-  assert.deepEqual(manifest(explorer),explorer);
+  assert.throws(()=>manifest({...sample,id:projectTools.id}));
+  assert.deepEqual(projectTools.tools.find(tool=>tool.workspace==='read-lines'), {...normalized.tools[0],id:'read-lines'});
   assert.throws(()=>manifest({...sample,modes:['chat','build']}));
   assert.throws(()=>manifest({...sample,format:'nuvora-plugin-v1'}));
   for (const extra of [{code:'return 1'},{workspace:'delete'},{files:'selected'},{runtime:'node'},{mcp:{}}]) {

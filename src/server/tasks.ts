@@ -45,7 +45,7 @@ export function previousAttemptContext(store: Store, task: Task) {
   });
 }
 
-export function saveAttempt(store: Store, session: string, id: string, context: TaskAttempt, blocked: number) {
+export function saveAttempt(store: Store, session: string, id: string, context: TaskAttempt, blocked: number, continuing = false) {
   const {task,previousRun} = context;
   const current = getTask(store,session,task.id);
   if (current.done || current.revision!==task.revision || activeRun(store,task.id)!==previousRun) {
@@ -53,6 +53,10 @@ export function saveAttempt(store: Store, session: string, id: string, context: 
   }
   if (previousRun) {
     if (hasPending(store,previousRun)) throw new Problem(409,'task_pending');
+    if (continuing) {
+      store.db.prepare('UPDATE task_runs SET id=?,blocked=blocked+? WHERE id=?').run(id,blocked,previousRun);
+      return;
+    }
     store.db.prepare("UPDATE task_runs SET status='superseded' WHERE id=?").run(previousRun);
   }
   store.db.prepare('INSERT INTO task_runs(id,task,text,blocked) VALUES(?,?,?,?)').run(id,task.id,task.text,blocked);

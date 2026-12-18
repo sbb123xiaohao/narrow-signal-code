@@ -4,14 +4,17 @@ import type { Edit } from '../shared/contracts.js';
 import { list, preparePrompt, recordTurn, respond, scheduledReply } from './assistant.js';
 import { runAgentLoop } from './agent-loop.js';
 import type { Prompt, ScheduledRequest, Turn, TurnRequest } from './assistant.js';
-import { checkedPath, readSource, scan } from './files.js';
+import { isVerificationCall } from './work-commands.js';
+import { patchFile, type Patch } from './patches.js';
+import { checkedPath, digest, readSource, scan } from './files.js';
 import { reviewEdits } from './edits.js';
 import { prepareAttempt, previousAttemptContext } from './tasks.js';
+import { explorationInstructions } from './workspace-tools.js';
 import { projectInstructions } from './project-instructions.js';
 
 const directions = {
   plan: 'Inspect the supplied context and propose actionable tasks with concrete outcomes. Do not edit files. When submitting tasks for review, put a tasks array of short strings in one final fenced nuvora JSON object. The user decides whether to add them.',
-  build: 'Propose edits in this project. Only change existing files included as workspace files in THIS request. If an existing file you need is missing, name it and ask the user to add it to context. You may propose new text files with relative paths. If edits are needed, put an edits array of {"path":"relative/path","content":"full new file including newlines"} in one final fenced nuvora JSON object. Give a short explanation and state what remains to be checked. Claim changes or verification only when supported by a recorded file outcome or tool receipt. If a current user-selected TODO is supplied, work on that item only. Use the latest workspace contents and recorded outcomes to continue outstanding work. The user confirms TODO completion.',
+  build: 'Edit attached workspace files only. Ask to attach read targets first. One final fenced nuvora JSON object: {"patches":[{"path":"file","oldText":"unique exact text","newText":"replacement"}]} against current original, no overlap. For new files or rewrites use edits:[{"path":"file","content":"full text"}]. Report recorded changes and checks only. Stay on the selected TODO. User confirms completion.',
 };
 const persona='You are Narrow Signal Work, a locally hosted software development assistant.';
 
@@ -31,8 +34,24 @@ function prepareWork(turn: TurnRequest, mode: 'plan' | 'build', preview: boolean
   const notes = attempt ? str(raw.text??'',48000).trim() : '';
   const request = {...turn,raw:{...raw,text:attempt ? notes||attempt.task.text : raw.text}};
   const files = [...new Set(list(raw.files ?? [], 12).map(file => nonempty(file, 500)))].sort();
+  const versions=new Map<string,string>();
+  for (const id of list(raw.editSources??[],12)) {
+    const read=store.db.prepare(`SELECT output,args FROM plugin_calls WHERE session=? AND id=? AND status='done'
+      AND mode IN ('plan','build') AND runner_revision IS NULL AND gateway_target LIKE 'workspace:read-lines:%'`).get(session.id,nonempty(id,64));
+    if (!read?.output || mode!=='build') throw new Problem(400,'invalid_input');
+    const {path}=JSON.parse(String(read.args));
+    const {version}=JSON.parse(String(read.output));
+    if (typeof version!=='string' || versions.has(path)) throw new Problem(400,'invalid_input');
+    versions.set(path,version);
+    if (!files.includes(path)) files.push(path);
+  }
+  if (files.length>12) throw new Problem(400,'invalid_input');
   const selected = new Map<string, string>();
-  for (const file of files) selected.set(file, readSource(project.root, file)!);
+  for (const file of files.sort()) {
+    const source=readSource(project.root, file)!;
+    if (versions.has(file) && digest(source)!==versions.get(file)) throw new Problem(409,'file_changed',file);
+    selected.set(file,source);
+  }
   const overview = scan(project.root);
   const tasks = attempt ? [] : store.db.prepare(`SELECT text,done FROM (
     SELECT text,done,position,rowid AS seq FROM tasks WHERE session=? ORDER BY done,position,rowid LIMIT 80
@@ -45,6 +64,9 @@ function prepareWork(turn: TurnRequest, mode: 'plan' | 'build', preview: boolean
   const prepare = (index:string) => preparePrompt(request, [
     persona,
     directions[mode],
+    mode==='build' && turn.sandbox?.supported ?
+      'After changes are applied run focused tests in the command sandbox. Mark verification commands with verify:true. Request tests separately from edits. Diagnose failures, repair, retest and report passed, failed and unrun checks.' : '',
+    explorationInstructions,
     ...(mode === 'build' ? [turn.settings.approval !== 'manual'
       ? 'Narrow Signal can apply valid project text edits automatically within the current write authorization.'
       : 'The user reviews proposed text edits before Narrow Signal writes them.'] : []),
@@ -93,11 +115,41 @@ export async function workTurn(turn: Turn) {
 async function workStep(turn: Turn, mode: 'plan' | 'build') {
   const {raw,project,store,session,settings}=turn;
   const {attempt,prepared}=prepareWork(turn,mode,false);
+  // An automatic follow-up needs both the original turn and its evidence.
+  // If trimming removed either, leave the result available for manual use.
+  const missingReceipt=typeof prepared.system!=='string' && turn.step?.receiptIds.some(id=>
+    !prepared.snapshot?.receiptIds.includes(id) && !prepared.inputs.some(input=>input.toolResults?.some(call=>call.result.id===id)));
+  if (turn.step?.investigation && (prepared.budget.blocker || prepared.inputs.length===1 || missingReceipt)) {
+    if (turn.resumed && turn.step.index===turn.resumed.index) throw new Problem(413,'context_large');
+    return;
+  }
   const response=await respond(turn,prepared);
   const {selected}=response;
   const blocked: string[] = [], edits: Edit[] = [];
   const seen = new Map<string,string>();
-  for (const edit of response.parsed.edits) {
+  const proposals=[...response.parsed.edits];
+  const hunks=new Map<string,Patch[]>();
+  for (const patch of response.parsed.patches) {
+    const group=hunks.get(patch.path)??[];
+    group.push(patch);
+    hunks.set(patch.path,group);
+  }
+  for (const [path,group] of hunks) {
+    const source=selected.get(path);
+    if (source===undefined || proposals.some(edit=>edit.path===path)) {
+      blocked.push(path);
+      continue;
+    }
+    try {
+      if (readSource(project.root,path)!==source) throw new Problem(409,'file_changed');
+      const patches=group.map(({oldText,newText})=>({oldText,newText}));
+      proposals.push({path,content:patchFile(store,project.id,{path,source,patches})});
+    } catch (error) {
+      if (error instanceof Problem && error.code==='runtime_failed') throw error;
+      blocked.push(path);
+    }
+  }
+  for (const edit of proposals) {
     try {
       checkedPath(project.root, edit.path);
       const before = selected.get(edit.path) ?? null;
@@ -113,6 +165,9 @@ async function workStep(turn: Turn, mode: 'plan' | 'build') {
       if (before !== edit.content) edits.push({id: randomUUID(), session: session.id, path: edit.path, before, after: edit.content, status: 'pending'});
     } catch { blocked.push(edit.path); }
   }
+  if (hunks.size && (blocked.length || response.parsed.invalidBlocks)) edits.length=0;
+  if (edits.length && response.parsed.calls.some(isVerificationCall))
+    throw new Problem(502,'provider_format');
   const pluginBlocked = recordTurn(turn, response, edits, attempt, blocked.length);
   turn.signal.throwIfAborted();
   if (mode === 'build' && edits.length && settings.approval !== 'manual' && store.settings().approval !== 'manual') {
@@ -124,5 +179,6 @@ async function workStep(turn: Turn, mode: 'plan' | 'build') {
     }
   }
   return { text: response.parsed.text, omitted: response.contextUsage.omittedMessages, blocked, pluginBlocked,
-    protocolErrors: response.parsed.invalidBlocks, review: Boolean(attempt || response.parsed.tasks.length || edits.length) };
+    protocolErrors: response.parsed.invalidBlocks, review: Boolean(response.parsed.tasks.length),
+    native:Boolean(response.result.calls?.length),files:[...selected.keys()] };
 }

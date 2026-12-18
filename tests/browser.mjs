@@ -136,7 +136,8 @@ try{
  const permissions=page.locator('.permission-settings');
  await permissions.getByText('生效能力与范围',{exact:true}).waitFor();
  assert.equal(await permissions.locator('.permission-block').first().locator('.permission-row').count(),5);
- await permissions.getByPlaceholder('插件 ID（如 text-stats）').fill('fixture-permission');
+ await permissions.getByText('builtin:workspace',{exact:true}).waitFor();
+ await permissions.getByPlaceholder('工具来源 ID（如 text-stats）').fill('fixture-permission');
  await permissions.getByRole('button',{name:'保存规则'}).click();
  const fixtureRule=permissions.locator('.permission-row').filter({hasText:'fixture-permission'});
  await fixtureRule.getByRole('button',{name:'删除'}).click();

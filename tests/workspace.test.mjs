@@ -14,7 +14,7 @@ import {extract,fit} from '../dist/server/assistant.js';
 import {readSource} from '../dist/server/files.js';
 import {serveSync} from '../dist/sync/service.js';
 import {otp} from '../dist/sync/auth.js';
-import {examplePlugin,exampleTheme} from '../dist/shared/plugins.js';
+import {examplePlugin,exampleTheme,workspaceToolSource,workspaceOperations} from '../dist/shared/plugins.js';
 import {loginFile,manageLoginFile} from '../dist/desktop/login-files.js';
 import {samplePdf,sampleDocx,wordBody} from './document-samples.mjs';
 import {catalogFixtureResponse,catalogRelease,catalogTool} from './plugin-catalog-samples.mjs';
@@ -131,7 +131,7 @@ test('AGENTS.md follows the work project and selected file directories in contex
  okEnd(await frames(await send(f,'plan',{files:['src/index.ts']})));
  assert.match(requests[1].messages[0].content,/SRC_INSTRUCTIONS/);
  assert.doesNotMatch(requests[1].messages[0].content,/OTHER_INSTRUCTIONS/);
- assert.equal(preview.parts.instructions,8+Math.ceil(Buffer.byteLength(requests[1].messages[0].content)/3));
+ assert.equal(preview.parts.instructions,8+Math.ceil(Buffer.byteLength(requests[1].messages[0].content+JSON.stringify(requests[1].tools))/3));
  const m=await setupModel(t,daily,['Daily reply']);
  okEnd(await frames(await send(daily,'chat')));
  assert.doesNotMatch(JSON.stringify(m.requests),/ROOT_INSTRUCTIONS|SRC_INSTRUCTIONS/);
@@ -1276,7 +1276,11 @@ test('the bundled catalog reviews native plugins offline and scopes tickets and 
  const list=await work.api(catalogRoute);
  assert.equal(list.sources.length,1);
  assert.equal(list.sources[0].url,null);
- assert.equal(list.entries.length,6);
+ assert.equal(list.entries.length,4);
+ for (const id of ['project-explorer','investigation-loop',workspaceToolSource]) {
+   assert.equal(catalogRow(list,id),undefined);
+   assert.equal(catalogRow(await daily.api(catalogRoute),id),undefined);
+ }
  assert.deepEqual(list.issues,[]);
  const entry=catalogRow(list,'json-format'),files=catalogRow(await daily.api(catalogRoute),'selected-file-stats');
  assert.equal(files.status,'incompatible');
@@ -1400,7 +1404,7 @@ test('catalog fetches reject redirects and altered packages while the bundled ca
  const get=()=>work.api(catalogRoute);
  const broken=await get();
  assert.deepEqual(broken.issues,[{source:source.id,code:'plugin_catalog_fetch'}]);
- assert.equal(broken.entries.length,6);
+ assert.equal(broken.entries.length,4);
  assert.deepEqual(sent,['/plugins/index.json']);
  failure='large';
  assert.equal((await get()).issues[0].code,'plugin_catalog_fetch');
@@ -1987,8 +1991,9 @@ test('plugins declare their own service names, swap implementations, and revoke 
   const lower = await enableRuntimePlugin(fx,'lower',{'service:format':{code:'return args.toLowerCase();'}});
   const script = await enableRuntimePlugin(fx,'composed',{
     agentLoop:{maxSteps:1,uses:['format'],code:`
-      if (args.tools.length) {
-        const {plugin,tool} = args.tools[0];
+      const selected = args.tools.find(item => args.plugins.includes(item.plugin));
+      if (selected) {
+        const {plugin,tool} = selected;
         return {action:'tools',calls:[{plugin,tool,args:{text:args.text}}]};
       }
       return {action:'reply',text:services.format ? services.format(args.text) : args.text};
@@ -3317,40 +3322,25 @@ test('automatic approval permits a fixed read-only command and full mode runs an
  assert.ok(audits.some(audit=>audit.decision==='auto_allow' && audit.plugin===write.plugin));
 });
 
-async function enableCatalogPlugin(fx,id) {
-  const entry=catalogRow(await fx.api(catalogRoute),id);
-  const review=await fx.api(catalogRoute,reviewFor(entry));
-  await fx.api(catalogRoute,approveReview(review.ticket));
-  const find=async()=>(await fx.api('overview')).plugins.find(row=>row.manifest.id===id);
-  const installed=await find();
-  assert.equal(installed.enabled,false);
-  await fx.api('plugin',{action:'enable',id,revision:installed.revision});
-  return {id,revision:(await find()).revision};
-}
-
-test('workspace tools require selection and approval, scope grants, allow replacement and restore built-in behavior',async t=>{
-  const fx=await fixture(t), daily=await fx.daily();
-  const plugin='project-explorer', tool='read-lines';
-  const dailyRow=catalogRow(await daily.api(catalogRoute),plugin);
-  assert.equal(dailyRow.status,'incompatible');
-  assert.equal((await daily.raw(catalogRoute,reviewFor(dailyRow))).status,400);
-  const explorer=await enableCatalogPlugin(fx,plugin);
+test('host workspace reads are approval-scoped, replaceable and restored independently of the loop',async t=>{
+  const fx=await fixture(t);
+  const plugin=workspaceToolSource, tool='read-lines';
   const loop=await enableRuntimePlugin(fx,'read-request',{agentLoop:{maxSteps:1,code:`
-    if(!args.tools.length) return {action:'reply',text:'No tools'};
-    return {action:'tools',calls:[{plugin:args.tools[0].plugin,tool:'read-lines',args:{path:args.text,start:1,end:1}}]};
+    const read = args.tools.find(t => t.workspace === 'read-lines');
+    return {action:'tools',calls:[{plugin:read.plugin,tool:read.tool,args:{path:args.text,start:1,end:1}}]};
   `}});
   const runner=await enableRuntimePlugin(fx,'replacement',{tools:{targets:['workspace'],code:
-    'return {source:args.target,files:project.files,original:typeof run};'}});
+    'return {source:args.target,operation:args.workspace,files:project.files,original:typeof run};'}});
   const select=selections=>fx.api('plugin/runtime',{selections});
   await select({agentLoop:loop});
   await fx.api('settings',{approval:'auto'});
   const view=()=>fx.api('session?id='+fx.sid);
-  const ask=async(text='src/greeting.ts',pluginIds=[plugin])=>{
+  const ask=async(text='src/greeting.ts',pluginIds=[])=>{
     okEnd(await frames(await send(fx,'plan',{text,pluginIds})));
     return (await view()).pluginCalls.at(-1);
   };
   const decide=(call,action='once')=>fx.api('plugin/call',{session:fx.sid,id:call.id,action});
-  assert.equal(await ask('README.md',[]),undefined);
+  assert.equal((await send(fx,'plan',{pluginIds:[plugin]})).status,400);
   assert.equal(await ask('.env'),undefined);
   const call=await ask();
   assert.equal(call.status,'pending');
@@ -3364,7 +3354,12 @@ test('workspace tools require selection and approval, scope grants, allow replac
   await select({tools:runner});
   const replaced=await ask();
   assert.equal(replaced.status,'pending');
-  assert.deepEqual(JSON.parse((await decide(replaced)).output),{source:'workspace',files:[],original:'undefined'});
+  assert.deepEqual(JSON.parse((await decide(replaced)).output),{source:'workspace',operation:'read-lines',files:[],original:'undefined'});
+  const reader=JSON.parse(fs.readFileSync(new URL('../docs/examples/project-reader.json',import.meta.url)));
+  const alias=await enableRuntimePlugin(fx,reader.id,undefined,reader);
+  const renamed=await ask('src/index.ts',[reader.id]);
+  assert.equal(renamed.tool,'read');
+  assert.equal(JSON.parse((await decide(renamed)).output).operation,tool);
   const stale=await ask();
   await fx.api('plugin',{action:'disable',...runner});
   assert.equal((await decide(stale)).error,'runtime_changed');
@@ -3372,37 +3367,93 @@ test('workspace tools require selection and approval, scope grants, allow replac
   const pending=await ask('README.md');
   await fx.api('permissions/rule',{plugin,tool,target:pending.target,decision:'deny'});
   assert.equal((await decide(pending)).error,'permission_denied');
-  const beforeDisable=await ask('src/index.ts');
-  await fx.api('plugin',{action:'disable',...explorer});
+  const beforeDisable=await ask('src/index.ts',[reader.id]);
+  assert.equal(beforeDisable.plugin,reader.id);
+  await fx.api('plugin',{action:'disable',...alias});
   assert.equal((await decide(beforeDisable)).error,'plugin_changed');
   assert.equal((await view()).pluginCalls[0].status,'done');
 });
 
-test('investigation loop follows approved results, pauses at approval and reverts to one step on disable',async t=>{
-  const fx=await fixture(t);
-  const explorer=await enableCatalogPlugin(fx,'project-explorer');
-  const loop=await enableCatalogPlugin(fx,'investigation-loop');
-  const search=fenced('Look for code',{plugins:[{plugin:explorer.id,tool:'search-text',args:{query:'greet'}}]});
-  const read=fenced('Read the definition',{plugins:[{plugin:explorer.id,tool:'read-lines',args:{path:'src/greeting.ts'}}]});
-  const {requests}=await setupModel(t,fx,[search,search,read,'Found it',search]);
-  const prompt=async()=>okEnd(await frames(await send(fx,'plan',{pluginIds:[explorer.id]})));
+test('project exploration works without plugins, follows approved evidence and stays out of Daily',async t=>{
+  const fx=await fixture(t), daily=await fx.daily();
+  const plugin=workspaceToolSource;
+  const search=fenced('Look for code',{plugins:[{plugin,tool:'search-text',args:{query:'greet'}}]});
+  const read=fenced('Read the definition',{plugins:[{plugin,tool:'read-lines',args:{path:'src/greeting.ts'}}]});
+  const {requests}=await setupModel(t,fx,[search,search,read,'Found it','Outlined',read,'Restored']);
+  const prompt=async(mode='plan',extra={})=>okEnd(await frames(await send(fx,mode,extra)));
   const view=()=>fx.api('session?id='+fx.sid);
-  await fx.api('plugin/runtime',{selections:{agentLoop:loop}});
+  assert.deepEqual((await fx.api('overview')).plugins,[]);
+  assert.deepEqual((await fx.api('overview')).runtimePlugins,{});
+  const chat=await setupModel(t,daily,[search]);
+  okEnd(await frames(await send(daily,'chat')));
+  assert.ok(!JSON.stringify(chat.requests).includes(plugin));
+  assert.deepEqual((await daily.api('session?id='+daily.sid)).pluginCalls,[]);
   await prompt();
   assert.equal(requests.length,1);
+  for(const operation of workspaceOperations) assert.ok(requests[0].messages[0].content.includes(operation));
   const pending=(await view()).pluginCalls[0];
   assert.equal(pending.status,'pending');
+  assert.equal(pending.output,null);
   await fx.api('plugin/call',{session:fx.sid,id:pending.id,action:'deny'});
   await fx.api('settings',{approval:'full'});
-  await prompt();
+  const id=randomUUID();
+  await prompt('build',{id});
   assert.equal(requests.length,4);
   assert.match(JSON.stringify(requests[2]),/export function greet/);
   assert.match(JSON.stringify(requests[3]),/Hello, /);
   assert.equal((await view()).messages.at(-1).text,'Found it');
+  await prompt('build',{id});
+  assert.equal(requests.length,4);
+  const sample=JSON.parse(fs.readFileSync(new URL('../docs/examples/focused-investigation.json',import.meta.url)));
+  const loop=await enableRuntimePlugin(fx,sample.id,sample.runtime,sample);
+  await fx.api('plugin/runtime',{selections:{agentLoop:loop}});
+  await prompt('plan',{text:'/outline src/greeting.ts'});
+  assert.equal((await view()).pluginCalls.at(-1).tool,'list-symbols');
+  assert.match(JSON.stringify(requests[4]),/Summarize the evidence/);
   await fx.api('plugin',{action:'disable',...loop});
   await prompt();
+  assert.equal(requests.length,7);
+  assert.equal((await view()).messages.at(-1).text,'Restored');
+});
+
+test('default investigation stops at four requests, failure, denial and review',async t=>{
+  const fx=await fixture(t), plugin=workspaceToolSource;
+  const call={plugin,tool:'read-lines',args:{path:'README.md'}};
+  const read=fenced('Read',{plugins:[call]});
+  const missing=fenced('Missing',{plugins:[call,{...call,args:{path:'missing.txt'}}]});
+  const review=fenced('Plan',{tasks:['Write tests'],plugins:[call]});
+  const {requests}=await setupModel(t,fx,[read,read,read,read,missing,review,read]);
+  await fx.api('settings',{approval:'full'});
+  const prompt=async()=>okEnd(await frames(await send(fx,'plan')));
+  const lastCall=async()=>(await fx.api('session?id='+fx.sid)).pluginCalls.at(-1);
+  await prompt();
+  assert.equal(requests.length,4);
+  assert.match(JSON.stringify(requests[3]),/Finish now/);
+  await prompt();
   assert.equal(requests.length,5);
-  assert.equal((await view()).pluginCalls.at(-1).status,'done');
+  assert.equal((await lastCall()).status,'failed');
+  await prompt();
+  assert.equal(requests.length,6);
+  await fx.api('permissions/rule',{plugin,decision:'deny'});
+  await prompt();
+  assert.equal(requests.length,7);
+  assert.equal((await lastCall()).decision,'auto_deny');
+});
+
+test('a large read stays available without a blind follow-up when its evidence cannot fit',async t=>{
+  for (const promptCache of [false,true]) {
+    const fx=await fixture(t);
+    fs.writeFileSync(path.join(fx.root,'long.txt'),'long source line '.repeat(500));
+    const read=fenced('Read',{plugins:[{plugin:workspaceToolSource,tool:'read-lines',args:{path:'long.txt'}}]});
+    const {p,requests}=await setupModel(t,fx,[read]);
+    await fx.api('settings',{provider:{...p,context:2048,promptCache},trim:true,approval:'full'});
+    const events=await frames(await send(fx,'plan'));
+    okEnd(events);
+    assert.equal(requests.length,1);
+    assert.equal(events.some(frame=>frame.event==='step'),false);
+    const {pluginCalls}=await fx.api('session?id='+fx.sid);
+    assert.match(pluginCalls[0].output,/long source line/);
+  }
 });
 
 test('an update adding workspace access requires re-enabling the plugin',async t=>{
@@ -3412,4 +3463,347 @@ test('an update adding workspace access requires re-enabling the plugin',async t
   const source=JSON.stringify({...reader,id:current.id});
   await fx.api('plugin',{action:'save',...current,source});
   assert.equal((await fx.api('overview')).plugins.find(row=>row.manifest.id===current.id).enabled,false);
+});
+
+test('a read is versioned and opt-in for editing, and exact patches preserve surrounding lines, review and undo',async t=>{
+  const fx=await fixture(t),file='src/long.ts',disk=path.join(fx.root,file);
+  const original='// same\r\n'.repeat(1200)+'let count = 0;\r\nreturn count;\r\n';
+  fs.writeFileSync(disk,original);
+  const read={plugin:workspaceToolSource,tool:'read-lines',args:{path:file,start:1201}};
+  const patch=(oldText,newText)=>({path:file,oldText,newText});
+  const block=(...patches)=>fenced('Change',{patches});
+  const valid=block(patch('let count = 0;\nreturn count;', 'let count = 1;\nreturn count;'));
+  const {requests}=await setupModel(t,fx,[
+    fenced('Read',{plugins:[read]}),valid,block(patch('same','bad')),
+    block(patch('count = 0','n'),patch('0;','1;')),valid,
+  ]);
+  const view=()=>fx.api('session?id='+fx.sid);
+  const submit=async(data={})=>{ const events=await frames(await send(fx,'build',data));okEnd(events);return events.at(-1).data; };
+  await submit();
+  const call=(await view()).pluginCalls[0];
+  const approved=await fx.api('plugin/call',{session:fx.sid,id:call.id,action:'once'});
+  assert.match(JSON.parse(approved.output).version,/^[0-9a-f]{64}$/);
+  assert.deepEqual((await submit()).blocked,[file]);
+  const options={editSources:[call.id]};
+  for (let i=0;i<2;i++) assert.deepEqual((await submit(options)).blocked,[file]);
+  assert.equal((await view()).edits.length,0);
+  await submit(options);
+  const [edit]=(await view()).edits;
+  assert.equal(edit.before,original);
+  assert.equal(edit.after,original.replace('count = 0','count = 1'));
+  assert.equal(edit.status,'pending');
+  const review=action=>fx.api('edit',{session:fx.sid,action,id:edit.id});
+  await review('apply');
+  assert.equal(fs.readFileSync(disk,'utf8'),edit.after);
+  await review('undo');
+  assert.equal(fs.readFileSync(disk,'utf8'),original);
+  fs.appendFileSync(disk,'// handwritten');
+  for (const route of ['prompt','prompt/context']) {
+    const stale=await fx.raw(route,{session:fx.sid,id:randomUUID(),mode:'build',text:'retry',...options});
+    assert.equal((await stale.json()).code,'file_changed');
+  }
+  const other=await fx.api('session/new',{title:'Elsewhere'});
+  assert.equal((await send(fx,'build',{session:other.id,...options})).status,400);
+  assert.equal(requests.length,5);
+  assert.ok(fs.readFileSync(disk,'utf8').endsWith('// handwritten'));
+});
+
+test('native chat calls and manual TODO edits resume after restart without replay or granting unrelated access', async t=>{
+  const fx=await fixture(t),file='README.md',requests=[];
+  const base=await endpoint(t,(_req,res,b)=>{
+    requests.push(b);
+    const name=b.tools.find(tool=>tool.function.name.startsWith('read-lines_')).function.name;
+    res.writeHead(200,{'Content-Type':'text/event-stream'});
+    const delta=(delta,finish_reason=null)=>res.write('data: '+JSON.stringify({choices:[{delta,finish_reason}]})+'\n\n');
+    if(requests.length===1) {
+      delta({tool_calls:[{index:0,type:'function',id:'call-123',function:{name,arguments:'{"path":'}}]});
+      delta({tool_calls:[{index:0,function:{arguments:'"README.md"}'}}]});
+      delta({},'tool_calls');
+    } else delta({content:requests.length===2 ? fenced('Edit',{patches:[{path:file,oldText:'fixture',newText:'done'}]}) : 'Finished.'},'stop');
+    res.end('data: [DONE]\n\n');
+  });
+  const p={...defaults.providers[0],id:'native',base:base+'/v1',name:'Native',model:'fixture'};
+  await fx.api('settings',{active:p.id,provider:p});
+  const session=fx.sid, view=()=>fx.api('session?id='+session);
+  await fx.api('task',{session,action:'add',text:'Change one line'});
+  const taskId=(await view()).tasks[0].id;
+  okEnd(await frames(await send(fx,'build',{taskId})));
+  await fx.restart();
+  const pending=await view(),call=pending.pluginCalls[0];
+  assert.equal(pending.agent.resume.lastApproval,call.id);
+  const resume={resumeMessage:call.message,id:randomUUID(),editSources:[call.id]};
+  assert.equal((await send(fx,'build',resume)).status,409);
+  await fx.api('plugin/call',{session,id:call.id,action:'once'});
+  await fx.restart();
+  assert.equal((await view()).agent.resume.ready,true);
+  const other=await fx.api('session/new',{title:'Another'});
+  assert.equal((await send(fx,'build',{...resume,session:other.id})).status,409);
+  assert.equal((await send(fx,'plan',resume)).status,409);
+  okEnd(await frames(await send(fx,'build',resume)));
+  okEnd(await frames(await send(fx,'build',resume)));
+  assert.equal(requests.length,2);
+  const history=requests[1].messages;
+  assert.equal(history.find(m=>m.tool_calls).tool_calls[0].id,'call-123');
+  const receipt=history.find(m=>m.role==='tool');
+  assert.equal(receipt.tool_call_id,'call-123');
+  assert.match(receipt.content,/Workspace test fixture/);
+  assert.match(history.at(-1).content,/workspace\/README.md/);
+  const edit=(await view()).edits[0];
+  assert.equal(edit.status,'pending');
+  assert.equal((await view()).agent.resume.ready,false);
+  await fx.api('edit',{session,id:edit.id,action:'apply'});
+  await fx.restart();
+  okEnd(await frames(await send(fx,'build',{resumeMessage:edit.message})));
+  const result=await view();
+  assert.equal(result.agent.resume,undefined);
+  assert.equal(result.messages.filter(m=>m.role==='user').length,1);
+  assert.equal(result.taskRuns.length,1);
+  assert.equal(result.tasks[0].done,0);
+  assert.equal(result.taskRuns[0].status,'review');
+  assert.equal(result.pluginCalls.length,1);
+  assert.match(requests[2].messages.at(-1).content,/test done/);
+  await fx.api('task/review',{session,id:result.taskRuns[0].id,action:'accept'});
+  assert.ok((await view()).tasks[0].done);
+});
+
+test('build applies a patch, runs an offline test, repairs the failure and verifies the new version in one TODO', async t=>{
+  const fx=await fixture(t),session=fx.sid;
+  const sandbox=await fx.api('sandbox/status');
+  if(!sandbox.supported) return t.skip(sandbox.reason);
+  const file='README.md', view=()=>fx.api('session?id='+session);
+  const patch=(oldText,newText)=>fenced('Fix',{patches:[{path:file,oldText,newText}]});
+  const win=sandbox.backend==='appcontainer';
+  const argv=win ? ['/d','/v:on','/c','set /p line=<README.md & if "!line!"=="# Workspace test correct" (echo verified_result) else (echo expected_correct 1>&2 & exit /b 1)'] :
+    ['-c','read -r line < README.md; case "$line" in *correct) echo verified_result;; *) echo expected_correct >&2; exit 1;; esac'];
+  const command={plugin:'nuvora-restricted-command',tool:'run',args:{program:win?'cmd.exe':'/bin/sh',argv,verify:true}};
+  const verify=fenced('Verify',{plugins:[command]});
+  const {requests}=await setupModel(t,fx,[patch('fixture','temporary'),verify,patch('temporary','correct'),verify,'All checked.']);
+  await fx.api('settings',{approval:'full'});
+  await fx.api('task',{session,action:'add',text:'Fix and check'});
+  const taskId=(await view()).tasks[0].id;
+  const input={id:randomUUID(),files:[file],restrictedCommands:true,taskId};
+  okEnd(await frames(await send(fx,'build',input)));
+  const result=await view();
+  assert.equal(requests.length,5);
+  assert.match(JSON.parse(result.pluginCalls[0].output).stderr,/expected_correct/);
+  assert.match(JSON.parse(result.pluginCalls[1].output).stdout,/verified_result/);
+  assert.match(JSON.stringify(requests[2].messages),/expected_correct/);
+  assert.match(JSON.stringify(requests[4].messages),/verified_result/);
+  assert.deepEqual(result.agent.checks.map(c=>[c.status,c.outdated]),[['failed',true],['passed',false]]);
+  assert.deepEqual(result.pluginCalls.map(c=>c.status),['failed','done']);
+  assert.deepEqual(result.edits.map(e=>e.status),['applied','applied']);
+  assert.equal(result.tasks[0].done,0);
+  assert.equal(result.taskRuns.length,1);
+  assert.equal(result.agent.step,5);
+  assert.equal(result.messages.at(-1).text,'All checked.');
+  okEnd(await frames(await send(fx,'build',input)));
+  assert.equal(requests.length,5);
+});
+
+test('Responses and Anthropic JSON and streaming pair native search and read outcomes with provider IDs',async t=>{
+  for (const anthropic of [false,true]) {
+    const fx=await fixture(t),requests=[];
+    const base=await endpoint(t,(_req,res,body)=>{
+      requests.push(body);
+      const index=requests.length;
+      const stream=events=>{
+        res.writeHead(200,{'Content-Type':'text/event-stream'});
+        for (const event of events) res.write('data: '+JSON.stringify(event)+'\n\n');
+        res.end();
+      };
+      const json=value=>{res.writeHead(200,{'Content-Type':'application/json'});res.end(JSON.stringify(value));};
+      if (index>2) return json(anthropic ? {content:[{type:'text',text:'Complete'}],stop_reason:'end_turn'} :
+        {output_text:'Complete',status:'completed'});
+      const tool=body.tools.find(tool=>tool.name.startsWith(index===1?'search-text_':'read-lines_'));
+      const args=index===1?{query:'fixture'}:{path:'README.md'};
+      const id='provider_'+index;
+      if (anthropic) {
+        const block={type:'tool_use',id,name:tool.name,input:args};
+        if (index===2) return json({content:[block],stop_reason:'tool_use'});
+        return stream([{type:'message_start',message:{}},{type:'content_block_start',index:0,content_block:{...block,input:{}}},
+          ...['{"query":','"fixture"}'].map(partial_json=>({type:'content_block_delta',index:0,delta:{type:'input_json_delta',partial_json}})),
+          {type:'content_block_stop',index:0},{type:'message_delta',delta:{stop_reason:'tool_use'}},{type:'message_stop'}]);
+      }
+      const item={type:'function_call',name:tool.name,id:'item_'+index,call_id:id,arguments:JSON.stringify(args),status:'completed'};
+      if (index===2) return json({status:'completed',output:[item]});
+      stream([{type:'response.output_item.added',output_index:0,item:{...item,arguments:'',status:'in_progress'}},
+        {type:'response.function_call_arguments.delta',output_index:0,delta:'{"query":'},
+        {type:'response.function_call_arguments.done',output_index:0,arguments:item.arguments},
+        {type:'response.output_item.done',output_index:0,item},
+        {type:'response.completed',response:{status:'completed',output:[item]}}]);
+    });
+    const provider={...defaults.providers.find(p=>p.kind===(anthropic?'anthropic':'compatible')),id:'wire',name:'Test',model:'test',
+      base:base+(anthropic?'/v1':'/v1/responses'),promptCache:true};
+    await fx.api('settings',{active:provider.id,provider,approval:'full'});
+    okEnd(await frames(await send(fx,'plan')));
+    assert.equal(requests.length,3);
+    const third=requests[2];
+    const items=anthropic ? third.messages.flatMap(m=>m.content) : third.input;
+    const outputs=items.filter(item=>item.type===(anthropic?'tool_result':'function_call_output'));
+    assert.deepEqual(outputs.map(item=>item.tool_use_id??item.call_id),['provider_1','provider_2']);
+    assert.match(JSON.stringify(outputs[1]),/Workspace test fixture/);
+    assert.equal((await fx.api('session?id='+fx.sid)).pluginCalls.length,2);
+  }
+});
+
+test('invalid, mixed or replayed native calls never create a partial approval batch',async t=>{
+  const fx=await fixture(t),session=fx.sid;
+  let scenario='partial';
+  const base=await endpoint(t,(_req,res,body)=>{
+    const name=body.tools.find(item=>item.function.name.startsWith('read-lines_')).function.name;
+    const call={id:'duplicate-id',type:'function',function:{name,arguments:'{"path":"README.md"}'}};
+    const bad={...call,id:'bad',function:{name,arguments:'{"notAPath":4}'}};
+    const tool_calls=scenario==='partial'?[call,bad]:scenario==='dupes'?[call,call]:[call];
+    if (scenario==='unterminated') {
+      res.writeHead(200,{'Content-Type':'text/event-stream'});
+      return res.end('data: '+JSON.stringify({choices:[{delta:{tool_calls:[{...call,index:0}]}}]})+'\n\ndata: [DONE]\n\n');
+    }
+    if(scenario==='unknown') call.function.name='invented';
+    if(scenario==='bad-json') call.function.arguments='{"path":';
+    const content=scenario==='mixed'?fenced('Mixed',{plugins:[{plugin:workspaceToolSource,tool:'read-lines',args:{path:'README.md'}}]}):null;
+    res.writeHead(200,{'Content-Type':'application/json'});
+    res.end(JSON.stringify({choices:[{message:{content,tool_calls},finish_reason:'tool_calls'}]}));
+  });
+  const p={...defaults.providers[0],id:'strict',base:base+'/v1',name:'Strict',model:'fixture'};
+  await fx.api('settings',{active:p.id,provider:p,approval:'full'});
+  const view=()=>fx.api('session?id='+session);
+  for(scenario of ['partial','dupes','unterminated','unknown','bad-json','mixed','replay']) {
+    const events=await frames(await send(fx,'build'));
+    assert.equal(events.at(-1).event,'error',scenario);
+    assert.equal(events.at(-1).data.code,'provider_format');
+    assert.equal((await view()).pluginCalls.length,scenario==='replay'?1:0);
+  }
+  assert.equal((await view()).pluginCalls[0].status,'done');
+});
+
+test('explicitly unsupported function schemas fall back to the text protocol and retain the result',async t=>{
+  const fx=await fixture(t),requests=[];
+  const base=await endpoint(t,(_req,res,b)=>{
+    requests.push(b);
+    if(b.tools) {res.writeHead(400,{'Content-Type':'application/json'});return res.end(JSON.stringify({error:{param:'tools'}}));}
+    const content=requests.length===2 ? fenced('Find',{plugins:[{plugin:workspaceToolSource,tool:'read-lines',args:{path:'README.md'}}]}) : 'OK';
+    res.writeHead(200,{'Content-Type':'application/json'});
+    res.end(JSON.stringify({choices:[{message:{content},finish_reason:'stop'}]}));
+  });
+  const p={...defaults.providers[0],id:'fallback',base:base+'/v1',name:'Text',model:'fixture'};
+  await fx.api('settings',{active:p.id,provider:p,approval:'full'});
+  okEnd(await frames(await send(fx,'plan')));
+  assert.deepEqual(requests.map(b=>!!b.tools),[true,false,false]);
+  assert.match(JSON.stringify(requests.at(-1).messages),/Workspace test fixture/);
+});
+
+test('documented model and patch replacements compose, restore independently and cannot commit invalid content',async t=>{
+  const fx=await fixture(t),session=fx.sid;
+  const select=selections=>fx.api('plugin/runtime',{selections});
+  const example=async name=>{
+    const sample=JSON.parse(fs.readFileSync(new URL('../docs/examples/'+name+'.json',import.meta.url)));
+    return enableRuntimePlugin(fx,sample.id,sample.runtime,sample);
+  };
+  const file='README.md',view=()=>fx.api('session?id='+session);
+  const patch=(oldText,newText)=>({path:file,oldText,newText});
+  const multi=fenced('Change',{patches:[patch('Workspace','Project'),patch('fixture','sample')]});
+  const {requests}=await setupModel(t,fx,[multi,multi,multi]);
+  const model=await example('structured-reader'),patcher=await example('single-patch');
+  const run=async(data={})=>frames(await send(fx,'build',{files:[file],...data}));
+  await select({model,patch:patcher});
+  await fx.api('settings',{approval:'full'});
+  okEnd(await run({text:'/read README.md'}));
+  assert.equal((await view()).messages.at(-1).text,'Rows: 1');
+  assert.equal(requests.length,0);
+  await select({model:null});
+  assert.deepEqual((await run()).at(-1).data.blocked,[file]);
+  assert.equal((await view()).edits.length,0);
+  const invalid=await enableRuntimePlugin(fx,'bad-patch',{patch:{code:'return {path:"elsewhere",content:123};'}});
+  await select({patch:invalid});
+  assert.equal((await run()).at(-1).data.code,'runtime_failed');
+  assert.equal((await view()).edits.length,0);
+  const policy=await enableRuntimePlugin(fx,'ask-edit',{approval:{code:"return args.operation==='edit'?'ask':args.decision;"}});
+  await select({approval:policy,patch:patcher});
+  await fx.api('plugin',{action:'disable',...patcher});
+  okEnd(await run());
+  const edit=(await view()).edits.at(-1);
+  assert.equal(edit.after,'# Project test sample\n');
+  assert.equal(edit.status,'pending');
+  assert.equal(fs.readFileSync(path.join(fx.root,file),'utf8'),edit.before);
+  const daily=await fx.daily();
+  assert.equal((await daily.raw('plugin/runtime',{selections:{patch:patcher}})).status,400);
+});
+
+test('agent state survives approval and restart, while changed components, denied calls and revoked grants stop continuation',async t=>{
+  const fx=await fixture(t),session=fx.sid,view=()=>fx.api('session?id='+session);
+  const loop=await enableRuntimePlugin(fx,'stateful',{agentLoop:{maxSteps:2,code:`
+    if (!args.step) {
+      const read=args.tools.find(tool=>tool.workspace==='read-lines');
+      return {action:'tools',calls:[{plugin:read.plugin,tool:read.tool,args:{path:'README.md'}}],state:{label:'kept'}};
+    }
+    return {action:'reply',text:args.state.label+' '+args.previous.receipts[0].status};`}});
+  const select=agentLoop=>fx.api('plugin/runtime',{selections:{agentLoop}});
+  await select(loop);
+  await fx.api('settings',{approval:'auto'});
+  const act=async action=>{
+    okEnd(await frames(await send(fx,'build')));
+    const {id,message}=(await view()).pluginCalls.at(-1);
+    await fx.api('plugin/call',{session,id,action});
+    return {resumeMessage:message};
+  };
+  const once=await act('once');
+  await fx.restart();
+  okEnd(await frames(await send(fx,'build',once)));
+  assert.equal((await view()).messages.at(-1).text,'kept done');
+  const removed=await act('session');
+  const [grant]=(await fx.api('permissions?session='+session)).grants;
+  await fx.api('permissions/grant/revoke',{id:grant.id});
+  assert.equal((await (await send(fx,'build',removed)).json()).code,'operation_permission_changed');
+  const denied=await act('deny');
+  assert.equal((await view()).agent.resume,undefined);
+  assert.equal((await send(fx,'build',denied)).status,409);
+  const stale=await act('once');
+  await fx.api('plugin',{action:'disable',...loop});
+  assert.equal((await (await send(fx,'build',stale)).json()).code,'runtime_changed');
+  assert.equal((await view()).pluginCalls.length,4);
+});
+
+test('a file changed while the model generates a patch keeps the user version under full approval',async t=>{
+  const fx=await fixture(t),file='README.md',disk=path.join(fx.root,file);
+  const base=await endpoint(t,(_req,res,body)=>{
+    assert.match(body.messages.at(-1).content,/Workspace test fixture/);
+    fs.appendFileSync(disk,'handwritten\n');
+    const content=fenced('Proposed',{patches:[{path:file,oldText:'fixture',newText:'model'}]});
+    res.writeHead(200,{'Content-Type':'application/json'});
+    res.end(JSON.stringify({choices:[{message:{content},finish_reason:'stop'}]}));
+  });
+  const p={...defaults.providers[0],id:'editing',base:base+'/v1',name:'Editing',model:'fixture'};
+  await fx.api('settings',{active:p.id,provider:p,approval:'full'});
+  const events=await frames(await send(fx,'build',{files:[file]}));
+  okEnd(events);
+  assert.deepEqual(events.at(-1).data.blocked,[file]);
+  assert.equal(fs.readFileSync(disk,'utf8'),'# Workspace test fixture\nhandwritten\n');
+  assert.equal((await fx.api('session?id='+fx.sid)).edits.length,0);
+});
+
+test('a valid streamed call is neither queued nor retried when the connection ends before completion', {timeout:10000},async t=>{
+  const fx=await fixture(t);
+  const held=Promise.withResolvers(),release=Promise.withResolvers();
+  t.after(()=>release.resolve());
+  let requests=0;
+  const base=await endpoint(t,async(_req,res,body)=>{
+    requests++;
+    const name=body.tools.find(item=>item.function.name.startsWith('read-lines_')).function.name;
+    const tool_calls=[{index:0,id:'incomplete',type:'function',function:{name,arguments:'{"path":"README.md"}'}}];
+    res.writeHead(200,{'Content-Type':'text/event-stream'});
+    res.write('data: '+JSON.stringify({choices:[{delta:{tool_calls}}]})+'\n\n');
+    held.resolve();
+    await release.promise;
+    res.end();
+  });
+  const p={...defaults.providers[0],id:'interrupted',base:base+'/v1',name:'Incomplete',model:'fixture'};
+  await fx.api('settings',{active:p.id,provider:p,approval:'full'});
+  const view=()=>fx.api('session?id='+fx.sid);
+  const output=send(fx,'plan').then(frames);
+  await held.promise;
+  try { assert.equal((await view()).pluginCalls.length,0); } finally { release.resolve(); }
+  assert.equal((await output).at(-1).data.code,'provider_stream');
+  assert.equal(requests,1);
+  assert.equal((await view()).messages.length,0);
+  assert.equal((await view()).pluginCalls.length,0);
 });

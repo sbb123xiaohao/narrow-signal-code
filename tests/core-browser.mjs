@@ -6,6 +6,7 @@ import path from 'node:path';
 import http from 'node:http';
 import { DatabaseSync } from 'node:sqlite';
 import { chromium } from 'playwright-core';
+import { workspaceToolSource } from '../dist/shared/plugins.js';
 import { startServer } from '../dist/server/http.js';
 import { fileURLToPath } from 'node:url';
 
@@ -25,10 +26,13 @@ const model = http.createServer(async (req, res) => {
   const fence = String.fromCharCode(96).repeat(3);
   const tail = daily
     ? {tasks:['Never a Daily work task'],edits:[{path:'daily-must-not-write.txt',content:'blocked'}]}
+    : current.includes('Explore marker') ? {plugins:[{plugin:workspaceToolSource,tool:'read-lines',args:{path:'sample.ts'}}]}
     : current.includes('MCP marker') ? {plugins:[mcpCall]}
     : current.includes('Work marker') ? {plugins:[{plugin:'nuvora-project-checks',tool:'project-summary',args:{}}]} : undefined;
   const reply = (daily ? 'Daily isolation reply'
+    : current.includes('Explore marker') ? 'Project read proposed'
     : current.includes('MCP marker') ? 'MCP tool proposed'
+    : current.includes('Continue the current request') ? 'Read evidence reviewed'
     : current.includes('Selected Narrow Signal tool result') ? 'Work used the selected result' : 'Work isolation reply') +
     (tail ? '\n' + fence + 'nuvora\n' + JSON.stringify(tail) + '\n' + fence : '');
   res.writeHead(200, {'Content-Type':'text/event-stream'});
@@ -254,6 +258,41 @@ try {
   assert.match(await mcpReview.innerText(),/未隔离/);
   await mcpReview.locator('button.primary').click();
   await page.locator('.tool-result').filter({hasText:'UI nested value'}).waitFor();
+
+  await page.locator('.context-chips button[title="sample.ts"]').click();
+  await page.locator('#prompt').fill('Explore marker');
+  await page.locator('#prompt').press('ControlOrMeta+Enter');
+  const explore=page.locator('.tool-review').filter({hasText:'read-lines'});
+  await explore.getByText('项目探索',{exact:true}).waitFor();
+  assert.match(await explore.innerText(),/包含未手动选择的文件/);
+  const request=JSON.parse(browserRequests.filter(item=>item.route==='/api/prompt').at(-1).body);
+  assert.deepEqual(request.pluginIds,[]);
+  assert.deepEqual(request.files,[]);
+  await explore.locator('button.primary').click();
+  const read=page.locator('.tool-result').filter({hasText:'项目探索 / read-lines'});
+  await read.getByText(/export const value/).waitFor();
+  await read.getByRole('button',{name:'加入编辑上下文'}).click();
+  await page.locator('.context-chips button[title="sample.ts"]').waitFor();
+  assert.match(await read.innerText(),/SHA-256 [a-f0-9]{12}/);
+  await page.locator('#prompt').fill('Preserve my draft');
+  await page.getByRole('button',{name:'继续本任务',exact:true}).click();
+  await page.getByRole('button',{name:'继续本任务',exact:true}).waitFor({state:'hidden'});
+  assert.equal(await page.locator('#prompt').inputValue(),'Preserve my draft');
+  const resumed=JSON.parse(browserRequests.filter(item=>item.route==='/api/prompt').at(-1).body);
+  assert.equal(resumed.resumeMessage,request.id);
+  assert.equal(resumed.editSources.length,1);
+  assert.match(JSON.stringify(modelRequests.at(-1).messages.at(-1)),/workspace\/sample.ts/);
+  await page.locator('#prompt').fill('');
+  await page.locator('.context-chips button[title="sample.ts"]').click();
+  await read.locator('[data-act=plugin-continue]').click();
+  assert.match(await page.locator('#prompt').inputValue(),/项目探索结果/);
+  await page.locator('.selection-chips button').click();
+  await page.locator('#prompt').fill('Explore marker again');
+  await page.locator('#prompt').press('ControlOrMeta+Enter');
+  await explore.getByRole('button',{name:'批准并继续本任务'}).click();
+  await page.locator('.tool-result').filter({hasText:'项目探索 / read-lines'}).nth(1).waitFor();
+  await page.waitForFunction(()=>!document.querySelector('.message.live,.tool-review'));
+  await page.getByText('Read evidence reviewed',{exact:true}).nth(1).waitFor();
 
   await go('daily'); await page.reload(); await page.locator('#prompt').waitFor();
   assert.equal(await page.locator('h1').innerText(),'主对话');

@@ -489,13 +489,14 @@ function Main() {
   }
 
 
-  async function decidePluginCall(call: PluginCall, action: 'approve' | 'reject' | 'once' | 'session' | 'always' | 'deny') {
+  async function decidePluginCall(call: PluginCall, action: 'approve' | 'reject' | 'once' | 'session' | 'always' | 'deny', resume=false) {
     const session = view()?.session.id;
     if (!session || busy()) return;
     setToolRun(call.id);
     try { await api('plugin/call', { session, id: call.id, action }); await loadWorkspace(session); }
-    catch (reason) { notify(reason instanceof Error ? reason.message : 'Unable to review tool request.'); }
+    catch (reason) { notify(reason instanceof Error ? reason.message : 'Unable to review tool request.'); return; }
     finally { setToolRun(undefined); }
+    if (resume && view()?.session.id===session) await turns.send(call.message);
   }
 
   async function stopPluginCall(id: string) {
@@ -936,10 +937,11 @@ function Main() {
                 emptyTitle={welcomeKey() ? tr(welcomeKey(), say('promptDaily')) : say('promptDaily')}
                 newMessages={newMessages()} busy={turns.busy()} stream={turns.stream()}
                 scrollRef={element => { canvas = element; }}
-                failure={turns.failure()} canRetry={Boolean(turns.draft().trim() || turns.task())}
+                failure={turns.failure()} canRetry={turns.canRetry()}
                 retry={() => turns.retry()} dismissFailure={turns.dismissFailure}
                 openModels={() => openPreferences('models')}
                 openReview={openReview} decidePlan={decidePlan} decidePluginCall={decidePluginCall}
+                resume={id=>void turns.send(id)} addReadTarget={turns.addReadTarget} readTargets={turns.editSources()}
                 activeTool={toolRun()} stopPluginCall={stopPluginCall}
                 notify={notify} say={say} tr={tr} />}>{screen =>
                 <PluginScreen screen={screen} session={view()} core={core()} locale={locale()}

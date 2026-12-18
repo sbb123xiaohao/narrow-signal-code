@@ -1,6 +1,6 @@
 import variant from '@jitl/quickjs-singlefile-browser-release-sync';
 import { newQuickJSWASMModuleFromVariant, shouldInterruptAfterDeadline } from 'quickjs-emscripten-core';
-import type { PluginArguments } from '../shared/plugins.js';
+import type { PluginArguments, WorkspaceOperation } from '../shared/plugins.js';
 
 // No host objects or functions cross this boundary. The guest receives JSON
 // values and returns JSON through a fresh QuickJS context for each execution.
@@ -70,15 +70,17 @@ export function runComponent(code: string, args: unknown, outputLimit: number, s
 }
 
 export function runTool(engine: Engine, code: string | undefined, args: PluginArguments, files: {path: string; text: string}[],
-                        executor?: {code: string; plugin: string; tool: string; services?: ServiceScripts; target: string}) {
-  const input = JSON.stringify(JSON.stringify({ args, project: { files }, plugin: executor?.plugin, tool: executor?.tool, target:executor?.target }));
+                        executor?: {code: string; plugin: string; tool: string; services?: ServiceScripts; target: string; workspace?: WorkspaceOperation}) {
+  const metadata = executor && {plugin: executor.plugin, tool: executor.tool,
+    target: executor.target, workspace: executor.workspace};
+  const input = JSON.stringify(JSON.stringify({ args, project: { files }, metadata }));
   return evaluate(engine, `(() => {
     const encode = JSON.stringify;
     const AsyncResult = Promise;
     const data = JSON.parse(${input});
     const run = ${code === undefined ? 'undefined' : '() => ' + constructor(code) + '(data.args, data.project)'};
     const value = ${executor ? constructor(executor.code, true, Boolean(executor.services)) +
-      '({ plugin: data.plugin, tool: data.tool, input: data.args, target: data.target }, data.project, run' + serviceArgument(executor.services) + ')' : 'run()'};
+      '({ ...data.metadata, input: data.args }, data.project, run' + serviceArgument(executor.services) + ')' : 'run()'};
     if (value instanceof AsyncResult) throw new Error('Return a synchronous JSON value.');
     return encode(value);
   })()`);

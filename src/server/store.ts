@@ -8,6 +8,7 @@ import { randomUUID } from 'node:crypto';
 import { Problem, nonempty, str } from '../shared/contracts.js';
 import type { ChatMessage, DraftPlan, Edit, Mode, Project, Provider, Session, SessionView, Settings, Skill, Task, TaskRun, UsageTotals } from '../shared/contracts.js';
 import { parseSkill } from './skills.js';
+import { agentView } from './agent-progress.js';
 import { pluginCalls } from './plugins.js';
 import { migrateWorkspace, workspaceSchema, workspaceSchemaVersion } from './workspace-schema.js';
 import { snapshotDatabase } from './workspace-backups.js';
@@ -237,7 +238,7 @@ export class Store {
       tasks:this.tasks(id),
       edits:this.db.prepare('SELECT * FROM edits WHERE session=? ORDER BY rowid').all(id) as unknown as Edit[],
       plans:this.db.prepare('SELECT id,tasks,status FROM plans WHERE session=? ORDER BY rowid').all(id).map(r=>({...r,tasks:JSON.parse(String(r.tasks))})) as unknown as DraftPlan[],
-      pluginCalls:pluginCalls(this,id),
+      pluginCalls:pluginCalls(this,id),agent:agentView(this,id),
       taskRuns:this.db.prepare(`SELECT r.*,
         (SELECT count(*) FROM edits e WHERE e.message=r.id AND e.status='pending')+
         (SELECT count(*) FROM plugin_calls c WHERE c.message=r.id AND c.status IN ('pending','running')) AS pending

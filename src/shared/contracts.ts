@@ -160,6 +160,12 @@ export interface DraftPlan { id: string; tasks: string[]; status: 'pending' | 'a
 export interface SessionView {
   session: Session; messages: ChatMessage[]; tasks: Task[]; edits: Edit[]; plans: DraftPlan[]; pluginCalls: PluginCall[];
   taskRuns: TaskRun[];
+  agent?: {
+    message:string; step:number; changed:boolean;
+    checks:{id:string; command:string; status:'passed'|'failed'|'unverified'; outdated:boolean}[];
+    resume?:{mode:Mode; ready:boolean; lastApproval?:string; taskId?:string; restrictedCommands:boolean;
+      files:string[]; pluginIds:string[]; webSearch:boolean; workChecks:boolean};
+  };
 }
 export interface Overview {
   files: FileEntry[]; truncated: boolean; skills: SkillSummary[]; branch: string; plugins: InstalledPlugin[];

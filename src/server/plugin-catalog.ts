@@ -1,4 +1,3 @@
-import { explorer, investigationLoop } from './workspace-tools.js';
 import {createHash,randomUUID} from 'node:crypto';
 import {Problem,nonempty,str} from '../shared/contracts.js';
 import type {Core,Mode} from '../shared/contracts.js';
@@ -20,7 +19,7 @@ const sha=(data:string|Buffer)=>createHash('sha256').update(data).digest('hex');
 const digestPattern=/^[a-f0-9]{64}$/;
 const builtin:CatalogSource={id:builtinCatalogId,name:'Narrow Signal',url:null};
 
-const bundled:PluginManifest[]=[explorer,investigationLoop,examplePlugin,exampleTheme,{
+const bundled:PluginManifest[]=[examplePlugin,exampleTheme,{
   format:'nuvora-plugin-v1',id:'json-format',name:'JSON Formatter',version:'1.0.0',
   description:'Validate JSON and format it with readable indentation.',modes:['chat','plan','build'],
   tools:[{id:'format',description:'Validate and format JSON text.',files:'none',parameters:{

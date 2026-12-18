@@ -437,6 +437,10 @@
   .tool-review > pre { max-height: 130px; overflow: auto; border: var(--stroke) solid var(--warning-border-soft); border-radius: var(--radius-xs); padding: var(--space-2); color: var(--ink-soft); background: var(--surface); font: var(--text-meta)/var(--leading-body) var(--mono); white-space: pre-wrap; overflow-wrap: anywhere; }
   .tool-review > small { display: block; margin-top: var(--space-1); color: var(--muted); font-size: var(--text-meta); overflow-wrap: anywhere; }
   .tool-review .review-actions { flex-wrap: wrap; margin-top: var(--space-2); }
+  .read-target, .agent-progress { margin-top: var(--space-2); overflow-wrap: anywhere; }
+  .read-target small, .agent-progress small { color: var(--muted); font-size: var(--text-meta); }
+  .agent-progress { display: grid; justify-items: start; gap: var(--space-2); margin-inline-start: var(--message-indent); font-size: var(--text-label); }
+  .agent-progress code { color: var(--ink-soft); white-space: pre-wrap; }
   .tool-result { margin: var(--space-2) var(--space-1) var(--space-2) var(--message-indent); border-inline-start: var(--stroke-strong) solid var(--line-strong); padding: var(--space-2) 0 var(--space-2) var(--space-3); }
   .tool-result > div { display: flex; flex-wrap: wrap; align-items: flex-start; gap: var(--space-2); color: var(--muted); }
   .tool-result > div strong { flex: 1 1 12ch; min-width: 0; color: var(--ink-soft); font-size: var(--text-label); overflow-wrap: anywhere; }

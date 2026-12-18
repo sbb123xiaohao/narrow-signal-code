@@ -11,6 +11,7 @@ import { sourceKit } from './archive.js';
 import { readSource, scan } from './files.js';
 import { previewEditMerge, reviewEdits } from './edits.js';
 import { modelCatalog, providerKey, withProvider } from './providers.js';
+import { resumeStep } from './agent-progress.js';
 import { generateText } from './assistant.js';
 import type { Prompt } from './assistant.js';
 import { openInteractiveCores } from './core-runtime.js';
@@ -636,8 +637,11 @@ async function startWorkspaceServer(workspace:Awaited<ReturnType<typeof openWork
       if(runs.has(session.id)) throw new Problem(409,'session_busy');
       if(route==='/api/prompt'||route==='/api/prompt/context') {
         const settings=store.settings(),provider=settings.providers.find(p=>p.id===settings.active)!;
-        const request={store,plugins,project,session,raw:b as Prompt,settings,provider};
-        const checkSandbox=()=>core==='work'&&b.mode==='build'&&b.restrictedCommands===true
+        const duplicate=typeof b.id==='string' && store.db.prepare('SELECT id FROM messages WHERE id=? AND session=?').get(b.id,session.id);
+        const resumed=core==='work' && b.resumeMessage!==undefined && !duplicate ? resumeStep(store,session.id,project.root,b as Prompt) : undefined;
+        const raw=resumed?.raw??b as Prompt;
+        const request={store,plugins,project,session,raw,settings,provider,resumed};
+        const checkSandbox=()=>core==='work'&&raw.mode==='build'&&raw.restrictedCommands===true
           ?projectSandbox(store, project, true):undefined;
         if(route.endsWith('/context')){
           const sandbox=await checkSandbox();

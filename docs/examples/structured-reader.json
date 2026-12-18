@@ -1,0 +1,14 @@
+{
+  "format": "nuvora-plugin-v1",
+  "id": "structured-reader",
+  "name": "Structured reader · 结构化读取",
+  "version": "1.0.0",
+  "description": "Demo model adapter for the compatible protocol. Responds to /read path locally. 演示用本地模型适配器，仅处理 /read 路径。",
+  "modes": ["plan", "build"],
+  "tools": [],
+  "runtime": {
+    "model": {
+      "code": "if (args.phase === 'models') return ['demo'];\nconst request = args.inputs.at(-1).text;\nconst reader = args.tools.find(t => t.workspace === 'read-lines');\nif (reader && request.startsWith('/read ')) return {calls:[{id:'read_1',name:reader.name,args:{path:request.slice(6).trim()}}]};\nconst prior = args.inputs.at(-2)?.toolResults?.find(t => t.id === 'read_1');\nif (!prior) return {text:'Use /read path'};\nreturn {text:prior.result.status === 'done' ? 'Rows: ' + prior.result.result.results.length : prior.result.status};"
+    }
+  }
+}
