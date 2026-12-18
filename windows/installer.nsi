@@ -17,6 +17,7 @@ ReserveFile "${DATA_TOOL}"
 !include "StrFunc.nsh"
 !include "nsDialogs.nsh"
 !include "x64.nsh"
+!include "shortcuts.nsh"
 ${StrStr}
 
 !define PRODUCT "Narrow Signal"
@@ -690,21 +691,18 @@ Section "Narrow Signal"
   WriteRegDWORD HKCU "${UNINSTALL_KEY}" "NoRepair" 1
 
   SetOutPath "$INSTDIR"
-  ${If} $Relation != "fresh"
-    Delete "$DESKTOP\Nuvora Code.lnk"
-    Delete "$SMPROGRAMS\Nuvora Code.lnk"
-  ${EndIf}
+  !insertmacro RemoveLegacyLinks
   ${If} $DesktopShortcut == ${BST_CHECKED}
     CreateDirectory "$DESKTOP"
-    CreateShortcut "$DESKTOP\${SHORTCUT}.lnk" "$INSTDIR\${APP_EXE}" "" "$INSTDIR\${SHORTCUT_ICON}" 0
+    !insertmacro InstallAppLink "$DESKTOP\${SHORTCUT}.lnk"
   ${Else}
-    Delete "$DESKTOP\${SHORTCUT}.lnk"
+    !insertmacro RemoveOwnedLink "$DESKTOP\${SHORTCUT}.lnk"
   ${EndIf}
   ${If} $StartMenuShortcut == ${BST_CHECKED}
     CreateDirectory "$SMPROGRAMS"
-    CreateShortcut "$SMPROGRAMS\${SHORTCUT}.lnk" "$INSTDIR\${APP_EXE}" "" "$INSTDIR\${SHORTCUT_ICON}" 0
+    !insertmacro InstallAppLink "$SMPROGRAMS\${PRODUCT}.lnk"
   ${Else}
-    Delete "$SMPROGRAMS\${SHORTCUT}.lnk"
+    !insertmacro RemoveOwnedLink "$SMPROGRAMS\${PRODUCT}.lnk"
   ${EndIf}
   SetOutPath "$TEMP"
   ${If} $Existed == 1
@@ -835,8 +833,9 @@ Section "Uninstall"
   ${AndIfNot} ${Silent}
     MessageBox MB_OK|MB_ICONEXCLAMATION "$(Leftovers)"
   ${EndIf}
-  Delete "$SMPROGRAMS\${SHORTCUT}.lnk"
-  Delete "$DESKTOP\${SHORTCUT}.lnk"
+  !insertmacro RemoveLegacyLinks
+  !insertmacro RemoveOwnedLink "$SMPROGRAMS\${PRODUCT}.lnk"
+  !insertmacro RemoveOwnedLink "$DESKTOP\${SHORTCUT}.lnk"
   DeleteRegKey HKCU "${UNINSTALL_KEY}"
   DeleteRegKey HKCU "${INSTALL_KEY}"
 SectionEnd

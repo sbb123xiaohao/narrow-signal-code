@@ -48,6 +48,7 @@ function rows(){
       ${statusKey[row.status]?'<span class="plugin-status">'+E(t(statusKey[row.status]))+'</span>':''}</div>
       ${row.description?'<p>'+E(row.description)+'</p>':''}
       <div class="plugin-meta">${[t(kindKey[row.kind]),...row.modes.map(mode=>t(mode))].map(E).join(' · ')}</div>
+      ${row.workspaceFiles?'<p class="hint">'+E(t('workspaceRead'))+'</p>':''}
       ${action?'<div class="actions">'+btn('plugin-catalog-review',t(action),'','btn',key(row))+'</div>':''}</article>`;
   });
   if(!cards.length)return `<div class="plugin-empty" role="status">${E(t('pluginCatalogEmpty'))}</div>`;
@@ -117,14 +118,14 @@ export function morePlugins(){
 export function backToPluginCatalog(){paintCatalog();}
 
 function packageDetails(plugin:PluginManifest){
-  const permissions=plugin.tools.some(tool=>tool.files==='selected')?'pluginCatalogReadFiles':'pluginCatalogNoFiles';
+  const permissions=plugin.tools.some(tool=>tool.files==='workspace')?'workspaceRead':plugin.tools.some(tool=>tool.files==='selected')?'pluginCatalogReadFiles':'pluginCatalogNoFiles';
   return `<p class="plugin-meta">${[pluginLabels(plugin,t),...plugin.modes.map(mode=>t(mode)),t(permissions)].map(E).join(' · ')}</p>
     ${plugin.runtime ? `<p class="plugin-meta">${E(t('runtimeComponents'))} · ${E(runtimeCapabilities(plugin))}</p>` : ''}
     ${plugin.pages ? `<p class="plugin-meta">${E(t('pluginPages'))} · ${E(plugin.pages.map(page => page.title).join(' · '))}</p>` : ''}
     ${plugin.customization ? `<p class="plugin-meta">${E(t(plugin.customization.components ? 'customComponentCapability' : 'customCapability'))}</p>` : ''}
     ${plugin.theme?`<p class="plugin-meta"><span class="theme-swatch" style="background:${E(plugin.theme.accent)}"></span> ${E(plugin.theme.accent)}
       <span class="theme-swatch" style="background:${E(plugin.theme.banner)}"></span> ${E(plugin.theme.banner)}</p>`:''}
-    ${plugin.tools.length?'<ul class="catalog-tools">'+plugin.tools.map(tool=>`<li><b>${E(tool.id)}</b> · ${E(tool.description)} <small>${E(t(tool.files==='selected'?'pluginCatalogReadFiles':'pluginCatalogNoFiles'))}</small></li>`).join('')+'</ul>':''}
+    ${plugin.tools.length?'<ul class="catalog-tools">'+plugin.tools.map(tool=>`<li><b>${E(tool.id)}</b> · ${E(tool.description)} <small>${E(tool.files==='workspace'?'workspace/'+tool.workspace:t(tool.files==='selected'?'pluginCatalogReadFiles':'pluginCatalogNoFiles'))}</small></li>`).join('')+'</ul>':''}
     ${plugin.skills?.length?`<p class="plugin-meta">${E(t('skills'))}</p><ul class="catalog-tools">${plugin.skills.map(skill=>`<li><b>${E(skill.name)}</b>${skill.description?' · '+E(skill.description):''}</li>`).join('')}</ul>`:''}`;
 }
 

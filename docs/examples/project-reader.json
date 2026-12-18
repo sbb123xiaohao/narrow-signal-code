@@ -1,0 +1,11 @@
+{
+  "format": "nuvora-plugin-v2",
+  "id": "project-reader",
+  "name": "Project Reader",
+  "description": "Read numbered lines from a project file after approval.",
+  "version": "1.0.0",
+  "modes": ["plan", "build"],
+  "tools": [
+    { "id": "read", "files": "workspace", "workspace": "read-lines" }
+  ]
+}

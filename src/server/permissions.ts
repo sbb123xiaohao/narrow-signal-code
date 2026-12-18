@@ -474,7 +474,7 @@ export class PermissionStore {
     const tool = auditIdentifier(input.tool);
     const action = `${plugin} / ${tool}`;
     // Audit user decisions using structured identifiers. Arguments, paths, and URL text stay out of the log.
-    const target = input.target === 'web:brave' ? 'web-search' :
+    const target = input.target === 'web:brave' ? 'web-search' : input.target.startsWith('workspace:') ? 'workspace' :
       input.target.startsWith('mcp:') ? 'mcp-server' : input.target.startsWith('files:') ? 'selected-files' :
       /^https?:\/\//i.test(input.target) ? 'openclaw-gateway' : 'local';
     const effectiveScope = input.scope;

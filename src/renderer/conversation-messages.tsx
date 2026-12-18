@@ -254,6 +254,7 @@ export function ConversationMessages(props: MessageProps) {
                 </span>
               </div>
               <p>{call.name}</p>
+              <Show when={call.target?.startsWith('workspace:')}><p class="hint">{t('workspaceRead')}</p></Show>
               <Show when={call.runtime === 'mcp' || call.runtime === 'openclaw'}><p class="hint">{call.runtime === 'mcp' ? 'MCP' : 'OpenClaw'} · {t('executionExternal')}. {t('externalToolWarning')}</p></Show>
               <Show when={call.runtime === 'node'}>
                 <p class="hint">{tr('nodeRuntime', 'Node 运行时')}{call.permissions?.length ? ' · ' + call.permissions.map(permissionLabel).join(' · ') : ''}</p>

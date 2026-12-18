@@ -51,7 +51,7 @@ jobs:
           $registration = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall\c6ae03d5-1508-5046-bd1e-d105074e41b3'
           $program = Join-Path $env:LOCALAPPDATA 'Narrow Signal Installer Tests/自定义目录/Narrow Signal'
           $desktopShortcut = Join-Path ([Environment]::GetFolderPath('Desktop')) 'Narrow Signal Code.lnk'
-          $startShortcut = Join-Path ([Environment]::GetFolderPath('Programs')) 'Narrow Signal Code.lnk'
+          $startShortcut = Join-Path ([Environment]::GetFolderPath('Programs')) 'Narrow Signal.lnk'
           $workspace = Join-Path $env:USERPROFILE '.nuvora-code'
           $sample = Join-Path $workspace 'installer-test.txt'
           if ((Test-Path $registration) -or (Test-Path $workspace)) { throw 'Expected a fresh Windows runner' }
@@ -64,17 +64,13 @@ jobs:
           New-Item -ItemType Directory $workspace | Out-Null
           Set-Content -Path $sample -Value 'retained data' -NoNewline
           ./tests/windows-installer-ui.ps1 -Setup $setup -InstallDirectory $program
-          if (!(Test-Path (Join-Path $program 'Narrow Signal Code.exe'))) { throw 'No installed executable' }
+          if (!(Test-Path (Join-Path $program 'Nuvora Code.exe'))) { throw 'No installed executable' }
           if ((Get-ItemPropertyValue $registration InstallLocation) -ne $program) { throw 'Custom location was ignored' }
-          foreach ($shortcut in @($desktopShortcut, $startShortcut)) {
-            if (!(Test-Path $shortcut)) { throw "Missing shortcut: $shortcut" }
-            $target = (New-Object -ComObject WScript.Shell).CreateShortcut($shortcut).TargetPath
-            if ($target -ne (Join-Path $program 'Narrow Signal Code.exe')) { throw "Wrong shortcut target: $target" }
-          }
+          ./tests/windows-shortcuts.ps1 -InstallDirectory $program
           if ((Get-ItemPropertyValue $registration DisplayVersion) -ne $version) { throw 'Wrong installed version' }
           Set-ItemProperty $registration DisplayVersion '0.0.0'
           $start = New-Object Diagnostics.ProcessStartInfo
-          $start.FileName = Join-Path $program 'Narrow Signal Code.exe'
+          $start.FileName = Join-Path $program 'Nuvora Code.exe'
           $start.Arguments = '--no-warnings -e "setInterval(() => {}, 1000)"'
           $start.UseShellExecute = $false
           $start.CreateNoWindow = $true
@@ -90,11 +86,12 @@ jobs:
           }
           Invoke-Setup $setup 0
           if ((Get-ItemPropertyValue $registration DisplayVersion) -ne $version) { throw 'Upgrade did not register the new version' }
+          ./tests/windows-shortcuts.ps1 -InstallDirectory $program
           Invoke-Setup $setup 1638
           Set-ItemProperty $registration DisplayVersion '9999.0.0'
           Invoke-Setup $setup 1638
           if ((Get-ItemPropertyValue $registration DisplayVersion) -ne '9999.0.0') { throw 'Unexpected downgrade' }
-          Invoke-Setup (Join-Path $program 'Uninstall Narrow Signal Code.exe') 0
+          Invoke-Setup (Join-Path $program 'Uninstall Narrow Signal.exe') 0
           if ((Test-Path $registration) -or (Test-Path $program)) { throw 'Uninstall did not remove the program' }
           if ((Test-Path $desktopShortcut) -or (Test-Path $startShortcut)) { throw 'Uninstall did not remove shortcuts' }
           if ((Get-Content $sample -Raw) -ne 'retained data') { throw 'The user data changed' }
@@ -111,7 +108,7 @@ jobs:
           New-Item -ItemType Directory -Path (Split-Path $journal) -Force | Out-Null
           Set-Content -LiteralPath $journal -Value 'invalid recovery fixture' -NoNewline
           try {
-            Invoke-Setup (Join-Path $program 'Uninstall Narrow Signal Code.exe') 0
+            Invoke-Setup (Join-Path $program 'Uninstall Narrow Signal.exe') 0
             if ((Test-Path $program) -or (Test-Path $registration)) { throw 'Keep-data uninstall failed after a cleanup error' }
             if ((Get-Content $sample -Raw) -ne 'retained data' -or (Get-Content $journal -Raw) -ne 'invalid recovery fixture') {
               throw 'Keep-data uninstall modified a recovery fixture or personal data'

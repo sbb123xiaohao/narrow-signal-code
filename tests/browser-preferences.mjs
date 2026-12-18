@@ -2,7 +2,11 @@ import assert from 'node:assert/strict';
 
 export async function paintAfter(page, response) {
   assert.ok(response.ok(), response.url());
-  assert.equal(await response.finished(), null);
+  // Chromium can report ERR_ABORTED after the app has consumed every
+  // streamed frame, leaving Playwright's response.finished() pending.
+  if (response.headers()['content-type']?.startsWith('application/x-ndjson')) {
+    await page.locator('.live-message').waitFor({state:'detached'});
+  } else assert.equal(await response.finished(), null);
   await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))));
   return response;
 }

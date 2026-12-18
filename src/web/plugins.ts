@@ -37,6 +37,7 @@ function localRow(row: InstalledPlugin) {
   return `<article class="plugin-row"><div class="plugin-row-head"><div><h3>${E(plugin.name)}</h3><small>${E(plugin.id)} · ${E(plugin.version)}</small></div>
     <span class="plugin-status ${enabled?'on':''}">${t(enabled?'pluginEnabled':'pluginDisabled')}</span></div>
     <p class="plugin-meta plugin-capabilities">${E(pluginLabels(plugin,t))}</p>
+    ${plugin.tools.some(tool=>tool.files==='workspace')?'<p class="hint">'+E(t('workspaceRead'))+'</p>':''}
     ${plugin.description?'<p>'+E(plugin.description)+'</p>':''}
     ${plugin.skills?.length?'<p class="plugin-meta">'+E(t('skills'))+' · '+E(plugin.skills.map(skill=>skill.name).join(' · '))+'</p>':''}
     ${plugin.runtime ? `<p class="plugin-meta">${E(t('runtimeComponents'))} · ${E(runtimeCapabilities(plugin))}</p>` : ''}
@@ -164,7 +165,7 @@ export async function reviewImportedPlugin(source: string, current: () => boolea
   const {manifest} = await api<{manifest: PluginManifest}>('plugin', {action:'preview', source});
   if (!current()) return;
   const tools = manifest.tools.map(tool => `<li><strong>${E(tool.id)}</strong> · ${E(tool.description)}
-    <small>${E(tool.files === 'selected' ? t('pluginCatalogReadFiles') : t('pluginCatalogNoFiles'))}${tool.runtime === 'node' ? ' · ' + E(t('nodeRuntime')) + ' · ' + E(tool.permissions.map(permissionLabel).join(' · ')) : ''}
+    <small>${E(tool.files === 'workspace' ? 'workspace/' + tool.workspace : tool.files === 'selected' ? t('pluginCatalogReadFiles') : t('pluginCatalogNoFiles'))}${tool.runtime === 'node' ? ' · ' + E(t('nodeRuntime')) + ' · ' + E(tool.permissions.map(permissionLabel).join(' · ')) : ''}
     ${tool.mcp || tool.openClaw ? ' · ' + E(t('executionExternal')) : ''}</small></li>`).join('');
   dialog(titlebar(t('pluginImportReview')) + `<form id="plugin-import-install" class="plugin-manager">
     <h3>${E(manifest.name)} <small>${E(manifest.version)}</small></h3><p>${E(manifest.description)}</p>
@@ -175,6 +176,7 @@ export async function reviewImportedPlugin(source: string, current: () => boolea
     ${manifest.titlebar ? `<p>${E(t('titlebarGrant'))}</p>` : ''}
     ${manifest.theme ? `<p>${E(t('appearance'))}</p>` : ''}
     ${manifest.skills?.length ? `<p>${E(t('skills'))} · ${E(manifest.skills.map(skill => skill.name).join(' · '))}</p>` : ''}
+    ${manifest.tools.some(tool=>tool.files==='workspace')?'<p class="hint">'+E(t('workspaceRead'))+'</p>':''}
     ${tools ? `<ul class="catalog-tools">${tools}</ul>` : ''}
     ${manifest.tools.some(tool => tool.runtime === 'node') ? `<p class="hint">${E(t('nodeRuntimeWarning'))}</p>` : ''}
     ${manifest.tools.some(tool => tool.mcp || tool.openClaw) ? `<p class="hint">${E(t('externalToolWarning'))}</p>` : ''}
@@ -358,6 +360,7 @@ export function pluginCallView(call: PluginCall) {
      <summary>${icon('skill',16)} <b>${E(call.name)} / ${E(call.tool)}</b><small>${t(state)}</small></summary>
      <div class="plugin-call-details">${call.target?'<p class="plugin-target">'+E(call.target)+'</p>':''}
        ${call.toolExecutor?'<p class="hint">'+E(t('runtimeToolExecutor'))+' · '+E(call.toolExecutor)+' · QuickJS</p>':''}
+       ${call.target?.startsWith('workspace:')?'<p class="hint">'+E(t('workspaceRead'))+'</p>':''}
        ${call.runtime?'<p class="hint">'+E(t('executionExternal'))+' · '+E(t('externalToolWarning'))+'</p>':''}
        <pre aria-label="${E(t('pluginArguments'))}">${E(pretty(call.args))}</pre>
        ${call.files.length?'<p>'+E(t('context'))+' · '+E(call.files.join(', '))+'</p>':''}

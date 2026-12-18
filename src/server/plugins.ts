@@ -5,7 +5,8 @@ import { readTitlebar } from '../shared/titlebar.js';
 import { readCustomization } from '../shared/customization.js';
 import { createHash, randomUUID } from 'node:crypto';
 import { Problem, callsPerReplyLimit, nonempty, str } from '../shared/contracts.js';
-import { pluginIdPattern as pluginId, pluginManifestLimit, pluginModes, pluginPermissions, pluginRuntimes, pluginSelectionLimit } from '../shared/plugins.js';
+import { runWorkspaceTool, workspaceTarget, workspaceTool } from './workspace-tools.js';
+import { workspaceOperations, type WorkspaceOperation, pluginIdPattern as pluginId, pluginManifestLimit, pluginModes, pluginPermissions, pluginRuntimes, pluginSelectionLimit } from '../shared/plugins.js';
 import type { PluginFormat, PluginPermission, PluginRuntime } from '../shared/plugins.js';
 import type { Core, Mode, Project } from '../shared/contracts.js';
 import type { ApprovalAction, ApprovalMode, AuditDecision, IsolationBackendStatus, PermissionSource, SandboxBackend } from '../shared/permissions.js';
@@ -94,6 +95,16 @@ export function manifest(input: unknown): PluginManifest {
     throw invalidManifest('tools / theme / skills / customization / runtime / pages');
   }
   const tools = input.tools.map((tool: unknown): PluginTool => {
+    if (object(tool) && (tool.files === 'workspace' || tool.workspace !== undefined)) {
+      if (format !== 'nuvora-plugin-v2' || modes.includes('chat') || tool.files !== 'workspace' ||
+          typeof tool.id !== 'string' || !pluginId.test(tool.id) ||
+          !workspaceOperations.includes(tool.workspace as WorkspaceOperation) ||
+          Object.keys(tool).some(key => !['id','files','workspace','description','parameters'].includes(key))) {
+        throw invalidManifest('workspace tool');
+      }
+      // Host descriptions and parameter schemas cannot be overridden by a manifest.
+      return workspaceTool(tool.workspace as WorkspaceOperation, tool.id);
+    }
     if (!object(tool) || typeof tool.id !== 'string' || !pluginId.test(tool.id) ||
         !object(tool.parameters) || Object.keys(tool.parameters).length > 10 ||
         (tool.files !== 'none' && tool.files !== 'selected')) throw invalidManifest('tool / parameters / files');
@@ -194,7 +205,7 @@ function readCall(row: CallRow): PluginCall {
     ...(runner_name ? { toolExecutor: runner_name } : {}),
     ...(failedCommand ? {status:'failed' as const, error:'isolated_exit'} : {}),
     target: gateway_target,
-    ...(!runner_name && gateway_target && gateway_target !== 'web:brave' ? { runtime: gateway_target.startsWith('mcp:') ? 'mcp' as const : gateway_target.startsWith('node:') ? 'node' as const : 'openclaw' as const } : {}),
+    ...(!runner_name && gateway_target && gateway_target !== 'web:brave' && !gateway_target.startsWith('workspace:') ? { runtime: gateway_target.startsWith('mcp:') ? 'mcp' as const : gateway_target.startsWith('node:') ? 'node' as const : 'openclaw' as const } : {}),
     ...(!runner_name && nodePermissions?.length ? { permissions: nodePermissions } : {}),
     ...(sandboxBackend ? { oneTimeOnly: true, sandboxBackend } : {}),
     args: JSON.parse(args),
@@ -267,7 +278,7 @@ function toolExecutor(store: Store, project: string, plugin: InstalledPlugin, to
   const runner = chosenRuntime(store, project, 'tools');
   if (!runner) return;
   const target: ToolTarget = plugin === workChecks ? 'checks' : plugin === webSearchTool ? 'search' :
-    tool.mcp ? 'mcp' : tool.openClaw ? 'openclaw' : tool.runtime ?? 'quickjs';
+    tool.files === 'workspace' ? 'workspace' : tool.mcp ? 'mcp' : tool.openClaw ? 'openclaw' : tool.runtime ?? 'quickjs';
   const targets = runner.component.targets ?? ['quickjs'];
   if (targets.includes(target)) return { ...runner, target };
 }
@@ -336,7 +347,9 @@ export class Plugins {
   save(project: string, data: PluginManifest, previousId: string, revision: string, origin?:PluginCatalogOrigin, applyCustomization = false) {
     this.store.tx(() => {
       const current = this.get(project, data.id);
-      if (applyCustomization && (!data.customization || (!current?.enabled &&
+      const newWorkspaceAccess = data.tools.some(tool => tool.files === 'workspace' && !current?.manifest.tools.some(old =>
+        old.id === tool.id && old.files === 'workspace' && old.workspace === tool.workspace));
+      if (applyCustomization && (newWorkspaceAccess || !data.customization || (!current?.enabled &&
           (data.tools.length || data.skills?.length || data.titlebar || data.runtime || data.pages)))) throw invalidManifest('ui.customization');
       const serialized=JSON.stringify(data),nextRevision=randomUUID();
       if (previousId) {
@@ -345,6 +358,9 @@ export class Plugins {
         this.store.db.prepare('UPDATE plugins SET manifest=?,revision=? WHERE project=? AND id=?')
           .run(serialized, nextRevision, project, data.id);
         this.permissions.revokePluginGrants(project, data.id);
+        if (newWorkspaceAccess) {
+          this.store.db.prepare('UPDATE plugins SET enabled=0 WHERE project=? AND id=?').run(project, data.id);
+        }
         const customizationChanged = JSON.stringify(current.manifest.customization) !== JSON.stringify(data.customization);
         if (((!data.theme && !data.customization) || customizationChanged) &&
             this.store.kv<string>('pluginTheme:'+project, '') === data.id) this.store.put('pluginTheme:'+project, '');
@@ -392,6 +408,7 @@ export class Plugins {
       }
       if (!gateway && plugin.manifest.tools.some(tool=>tool.openClaw)) throw new Problem(409, 'openclaw_address');
       return plugin.manifest.tools.map(tool => {
+        if (tool.files === 'workspace' && (this.permissions.core !== 'work' || mode === 'chat')) throw new Problem(400, 'core_mode');
         const mcp = tool.mcp ? this.mcp.get(project, tool.mcp.server) : undefined;
         if (tool.mcp && !mcp) throw new Problem(409, 'mcp_missing');
         return { plugin, tool, gateway, mcp };
@@ -426,9 +443,11 @@ export class Plugins {
       if (!tool || !args || (search && !publicSearchQuery(args))) { blocked++; continue; }
       if (tool.tool.files === 'selected') versions ??= [...files].map(([path, text]) => ({ path, digest: toHash(text) }));
       const mcpTarget = tool.mcp?.transport === 'http' ? tool.mcp.url : tool.mcp?.command;
-      const gatewayTarget = search ? 'web:brave' : tool.tool.mcp ? 'mcp:' + tool.tool.mcp.server + ' · ' + mcpTarget + ' → ' + tool.tool.mcp.tool :
+      const workspace = tool.tool.files === 'workspace' && workspaceTarget(tool.tool.workspace, args);
+      if (tool.tool.files === 'workspace' && !workspace) { blocked++; continue; }
+      const gatewayTarget = workspace || (search ? 'web:brave' : tool.tool.mcp ? 'mcp:' + tool.tool.mcp.server + ' · ' + mcpTarget + ' → ' + tool.tool.mcp.tool :
         tool.tool.openClaw ? tool.gateway!.base + ' → ' + tool.tool.openClaw :
-        tool.tool.runtime === 'node' ? 'node:' + [...tool.tool.permissions].sort().join(',') : null;
+        tool.tool.runtime === 'node' ? 'node:' + [...tool.tool.permissions].sort().join(',') : null);
       const gatewayRevision = tool.tool.mcp ? tool.mcp!.revision : tool.tool.openClaw ? tool.gateway!.revision : null;
       const resource = callTarget(versions ?? [], gatewayTarget, tool.tool.files === 'selected');
       const lowRisk = tool.plugin === workChecks || search || Boolean(command && lowRiskCommand(args, command));
@@ -597,6 +616,8 @@ export class Plugins {
       const runner = command ? undefined : toolExecutor(this.store, project.id, plugin, tool);
       if ((runner?.revision ?? null) !== row.runner_revision) throw new Problem(409, 'runtime_changed');
       if (!argumentsFor(tool,args,command)) throw new Problem(400, tool.mcp ? 'mcp_arguments' : 'invalid_input');
+      if (tool.files === 'workspace' && (this.permissions.core !== 'work' || row.mode === 'chat' ||
+          workspaceTarget(tool.workspace, args) !== row.gateway_target)) throw new Problem(409, 'plugin_changed');
       if (!this.store.db.prepare("UPDATE plugin_calls SET status='running' WHERE id=? AND status='pending'").run(id).changes) {
         const claimed = load();
         if (!claimed) throw new Problem(404, 'missing');
@@ -632,6 +653,18 @@ export class Plugins {
         row.output = runTool(engine!, runner.target === 'quickjs' ? tool.code : undefined, args, values, {
           code: runner.component.code, plugin: row.plugin, tool: row.tool, services: runner.services, target: runner.target,
         });
+      } else if (tool.files === 'workspace') {
+        const check = () => {
+          if (signal?.aborted) throw new Problem(409, 'tool_cancelled');
+          const current = this.get(project.id, row.plugin);
+          if (!current?.enabled || current.revision !== row.revision) throw new Problem(409, 'plugin_changed');
+          if (toolExecutor(this.store, project.id, current, tool)) throw new Problem(409, 'runtime_changed');
+          const now = permission();
+          if (now.decision === 'deny' || (auto && now.decision !== 'allow')) throw new Problem(403, 'permission_denied');
+        };
+        const result = await runWorkspaceTool(project.root, tool.workspace, args, check);
+        check();
+        row.output = JSON.stringify(result);
       } else if (search) {
         row.output = JSON.stringify(await runWebSearch(args, signal));
       } else if (tool.mcp && mcpServer) {
@@ -694,7 +727,7 @@ export const draftInstructions = [
   'To customize individual surfaces add customization.components, keyed by brand, titlebar, sidebar, sessions, conversation-header, messages, empty-conversation, composer, todos, inspector or settings. Each entry accepts style:{background,foreground,border,radius} with hex colors and radius 0–32, and optionally widget:{html,css,height}. The widget is static, isolated HTML and CSS. Height 24–220, or 24–40 in brand/titlebar. Settings accepts style only. Brand and empty-conversation widgets replace their default visuals.',
   'Design each requested capability as an independently selectable plugin. Provide only relevant components. Optional runtime:{model:{path,modelsPath,response,code},tools:{code},session:{order,historyTurns},storage:{images},scheduler:{order}}. Session order is recent or title, historyTurns is 0–1000. Storage images is inline or binary. Scheduler order is due, manual-first or newest-first. Runtime components require separate selection in settings.',
   'Model paths are relative to a configured base and response is stream or json. With model code, protocol may be compatible (default), anthropic or opencode. Use args.phase. For request return {body} from args.system, args.model and args.inputs or {text} locally. For response map args.body to {text,input,output}. For models map args.body to an array of model IDs.',
-  'A runtime.tools runner receives args.plugin, args.tool, args.input, args.target and approved project.files. Its optional targets array may include quickjs (default), node, checks, search, mcp and openclaw. Only quickjs supplies run() for the original tool. For all other targets implement the entire result in QuickJS.',
+  'A runtime.tools runner receives args.plugin, args.tool, args.input, args.target and approved project.files. Its optional targets array may include quickjs (default), node, checks, search, workspace, mcp and openclaw. Only quickjs supplies run() for the original tool. For all other targets implement the entire result in QuickJS.',
   'Runtime JS is synchronous QuickJS with JSON input args. runtime.agentLoop:{maxSteps,code} selects up to 8 actions using args.step (starts at 0), args.text, args.state, args.previous (text and receipts after a step). Return {action:"model",instruction?}, {action:"reply",text}, {action:"tools",calls:[{plugin,tool,args}]}, or {action:"stop"} after the first step. Optional state passes to the next step. Only selected tools can run. runtime.sessionLog:{code} returns a JSON record for args.phase==="append" using args.message, and a string from args.entry for phase "read".',
   'runtime.approval:{code} returns "allow", "ask" or "deny" within user grants using args.decision, args.mode, args.operation and either args.input for tool or command, or args.paths for edit. Work only: runtime.sandbox:{description,code} receives args.program, argv and files (path to text) and returns {code:0,stdout,stderr,changes?:[{path,content}]} for a virtual offline command.',
   'For new interactive screens use top-level pages:[{id,title,html,css,script}] (up to 8). A selected runtime.ui:{title,html,css,script} replaces the main view. Both accept surface:"conversation" (default) or "workspace" for a full page. Script runs in an isolated iframe with narrowSignal.onUpdate(({core,locale,dark})=>{}) and narrowSignal.proposeDraft(text). Only runtime.ui also receives messages (role,text,created), stream and busy. Use textContent to render messages. No host DOM, network or API access. Use tools:[] for UI-only plugins.',

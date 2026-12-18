@@ -239,7 +239,13 @@ export function Composer(props: ComposerProps) {
                               toggleSelectedPlugin(plugin.manifest.id);
                               event.currentTarget.checked = selectedPlugins().includes(plugin.manifest.id);
                             }} />
-                          <span><strong>{plugin.manifest.name}</strong><Show when={plugin.manifest.description}><small>{plugin.manifest.description}</small></Show></span>
+                          <span>
+                            <strong>{plugin.manifest.name}</strong>
+                            <Show when={plugin.manifest.description}><small>{plugin.manifest.description}</small></Show>
+                            <Show when={plugin.manifest.tools.some(tool => tool.files === 'workspace')}>
+                              <small>{tr('workspaceRead', '只读访问项目索引中的文件')}</small>
+                            </Show>
+                          </span>
                         </label>
                       }</For>
                     </div>

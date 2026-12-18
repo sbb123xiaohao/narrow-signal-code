@@ -1,3 +1,4 @@
+import { explorer, investigationLoop } from './workspace-tools.js';
 import {createHash,randomUUID} from 'node:crypto';
 import {Problem,nonempty,str} from '../shared/contracts.js';
 import type {Core,Mode} from '../shared/contracts.js';
@@ -19,7 +20,7 @@ const sha=(data:string|Buffer)=>createHash('sha256').update(data).digest('hex');
 const digestPattern=/^[a-f0-9]{64}$/;
 const builtin:CatalogSource={id:builtinCatalogId,name:'Narrow Signal',url:null};
 
-const bundled:PluginManifest[]=[examplePlugin,exampleTheme,{
+const bundled:PluginManifest[]=[explorer,investigationLoop,examplePlugin,exampleTheme,{
   format:'nuvora-plugin-v1',id:'json-format',name:'JSON Formatter',version:'1.0.0',
   description:'Validate JSON and format it with readable indentation.',modes:['chat','plan','build'],
   tools:[{id:'format',description:'Validate and format JSON text.',files:'none',parameters:{
@@ -35,7 +36,7 @@ const bundled:PluginManifest[]=[examplePlugin,exampleTheme,{
 function entryFrom(plugin:PluginManifest,bytes:Buffer):CatalogEntry {
   return {id:plugin.id,version:plugin.version,name:plugin.name,description:plugin.description,modes:plugin.modes,
     kind:pluginKind(plugin),selectedFiles:plugin.tools.some(tool=>tool.files==='selected'),
-    nodeTools:pluginUsesNode(plugin.tools),sha256:sha(bytes)};
+    workspaceFiles:plugin.tools.some(tool=>tool.files==='workspace'),nodeTools:pluginUsesNode(plugin.tools),sha256:sha(bytes)};
 }
 
 const builtinFiles=new Map(bundled.map(plugin=>{
@@ -58,15 +59,16 @@ function decodeIndex(bytes:Buffer) {
   if(index.format!==catalogFormat||!Array.isArray(index.entries)||index.entries.length>maxEntries)throw badIndex();
   const ids=new Set<string>();
   return index.entries.map((item:unknown):CatalogEntry=>{
-    const row=record(item),{id,version,name,description,modes,kind,selectedFiles,nodeTools,sha256}=row;
+    const row=record(item),{id,version,name,description,modes,kind,selectedFiles,nodeTools,workspaceFiles,sha256}=row;
     if(typeof id!=='string'||!pluginIdPattern.test(id)||ids.has(id)||typeof version!=='string'||!parsePluginVersion(version)||
       typeof name!=='string'||name!==name.trim()||name.length===0||name.length>100||typeof description!=='string'||description.length>640||
       !Array.isArray(modes)||!modes.length||modes.length>pluginModes.length||new Set(modes).size!==modes.length||modes.some(mode=>!pluginModes.includes(mode))||
       typeof kind!=='string'||!(pluginKinds as readonly string[]).includes(kind)||typeof selectedFiles!=='boolean'||
+      (workspaceFiles!==undefined&&typeof workspaceFiles!=='boolean')||
       (nodeTools!==undefined&&typeof nodeTools!=='boolean')||
       typeof sha256!=='string'||!digestPattern.test(sha256))throw badIndex();
     ids.add(id);
-    return {id,version,name,description,modes:modes as Mode[],kind:kind as PluginKind,selectedFiles,nodeTools:nodeTools===true,sha256};
+    return {id,version,name,description,modes:modes as Mode[],kind:kind as PluginKind,selectedFiles,workspaceFiles:workspaceFiles===true,nodeTools:nodeTools===true,sha256};
   });
 }
 
@@ -191,7 +193,7 @@ export class PluginCatalog {
     if(data.tools.some(tool=>tool.openClaw||tool.mcp))throw new Problem(400,'plugin_catalog_native');
     const found=entryFrom(data,bytes);
     if(found.id!==entry.id||found.version!==entry.version||found.kind!==entry.kind||found.selectedFiles!==entry.selectedFiles||
-      found.nodeTools!==(entry.nodeTools===true)||
+      found.nodeTools!==(entry.nodeTools===true)||found.workspaceFiles!==(entry.workspaceFiles===true)||
       found.name!==entry.name||found.description!==entry.description||found.modes.length!==entry.modes.length||
       !found.modes.every(mode=>entry.modes.includes(mode)))throw new Problem(409,'plugin_catalog_integrity');
     this.source(project,source.id);

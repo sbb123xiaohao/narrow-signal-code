@@ -2,30 +2,160 @@ name: Release build
 on:
   workflow_dispatch:
   push:
-    tags:
-      - 'v*'
+    branches: [main]
+    tags: ['v*']
 permissions:
   contents: read
 jobs:
+  prepare:
+    if: github.ref != 'refs/heads/main' || github.event_name == 'workflow_dispatch' || startsWith(github.event.head_commit.message, 'Release Narrow Signal v')
+    runs-on: ubuntu-24.04
+    outputs:
+      version: ${{ steps.version.outputs.version }}
+      publish: ${{ steps.version.outputs.publish }}
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          persist-credentials: false
+      - id: version
+        run: |
+          version=$(jq -r .version package.json)
+          [[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+          if [[ "$GITHUB_EVENT_NAME" == push && "$GITHUB_REF" == refs/heads/main && "$(git log -1 --format=%s)" == "Release Narrow Signal v$version" ]]; then
+            test -s "docs/releases/$version.md"
+            echo "publish=true" >> "$GITHUB_OUTPUT"
+          fi
   macos:
+    needs: prepare
     runs-on: macos-15
     timeout-minutes: 40
     steps:
       - uses: actions/checkout@v5
+        with:
+          persist-credentials: false
       - uses: actions/setup-node@v5
         with:
           node-version: '24'
           cache: npm
       - run: npm ci
       - run: npm run build
-      - name: Package macOS dmg
+      - name: Package and verify both macOS architectures
         env:
           CSC_IDENTITY_AUTO_DISCOVERY: 'false'
+          VERSION: ${{ needs.prepare.outputs.version }}
         run: |
-          npx electron-builder --mac dmg --x64 --arm64 --publish never \
-            --config.artifactName='narrow-signal-code-${version}-macos-${arch}.dmg'
+          npx electron-builder --mac --dir --x64 --arm64 --publish never
+          for arch in x64 arm64; do
+            folder=mac
+            cpu=x86_64
+            if [[ "$arch" == arm64 ]]; then folder=mac-arm64; cpu=arm64; fi
+            app="release/$folder/Narrow Signal.app"
+            test "$(plutil -extract CFBundleShortVersionString raw "$app/Contents/Info.plist")" = "$VERSION"
+            test "$(lipo -archs "$app/Contents/MacOS/Narrow Signal")" = "$cpu"
+            codesign --force --deep --sign - "$app"
+            codesign --verify --strict --deep "$app"
+            image="release/narrow-signal-code-$VERSION-macos-$arch.dmg"
+            ln -s /Applications "release/$folder/Applications"
+            hdiutil create -format UDZO -volname 'Narrow Signal' -srcfolder "release/$folder" "$image"
+            hdiutil verify "$image"
+          done
       - uses: actions/upload-artifact@v4
         with:
           name: macos-dmg
           if-no-files-found: error
           path: release/*.dmg
+  desktop:
+    needs: prepare
+    runs-on: ubuntu-24.04
+    timeout-minutes: 35
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v5
+        with:
+          node-version: '24'
+          cache: npm
+      - run: npm ci
+      - run: npm run typecheck
+      - name: Install Windows build tools
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y nsis
+          cd "$RUNNER_TEMP"
+          curl -fsSL --retry 3 https://ziglang.org/download/0.14.1/zig-x86_64-linux-0.14.1.tar.xz -o zig.tar.xz
+          echo '24aeeec8af16c381934a6cd7d95c807a8cb2cf7df9fa40d359aa884195c4716c  zig.tar.xz' | sha256sum -c -
+          tar -xf zig.tar.xz
+          echo "NUVORA_ZIG=$RUNNER_TEMP/zig-x86_64-linux-0.14.1/zig" >> "$GITHUB_ENV"
+      - run: npm run build
+      - run: npm test
+      - run: node scripts/package-windows.mjs
+      - name: Build and inspect Linux AppImage
+        run: |
+          npx electron-builder --linux AppImage --x64 --publish never --config.artifactName='narrow-signal-code-${version}-linux-x64.AppImage'
+          release/*.AppImage --appimage-extract >/dev/null
+          file squashfs-root/narrow-signal-code | grep 'ELF 64-bit.*x86-64'
+          grep -Fx 'StartupWMClass=narrow-signal-code' squashfs-root/narrow-signal-code.desktop
+      - uses: actions/upload-artifact@v4
+        with:
+          name: desktop-x64
+          if-no-files-found: error
+          path: |
+            release/*-windows-x64-setup.exe
+            release/*-linux-x64.AppImage
+  windows:
+    needs: [prepare, desktop]
+    runs-on: windows-2025
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@v4
+        with:
+          name: desktop-x64
+          path: release
+      - name: Verify setup and installed shortcuts on a fresh profile
+        shell: pwsh
+        env:
+          VERSION: ${{ needs.prepare.outputs.version }}
+        run: |
+          $setup = (Resolve-Path "release/narrow-signal-code-$env:VERSION-windows-x64-setup.exe").Path
+          $program = Join-Path $env:LOCALAPPDATA 'Narrow Signal Tests/图标/Narrow Signal'
+          $key = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall\c6ae03d5-1508-5046-bd1e-d105074e41b3'
+          if ((Test-Path $program) -or (Test-Path $key)) { throw 'Expected a fresh profile' }
+          $p = Start-Process $setup -ArgumentList "/S /D=$program" -PassThru -Wait
+          if ($p.ExitCode -ne 0) { throw "Setup exited with $($p.ExitCode)" }
+          if ((Get-ItemPropertyValue $key DisplayVersion) -ne $env:VERSION) { throw 'Wrong installed version' }
+          ./tests/windows-shortcuts.ps1 -InstallDirectory $program
+  publish:
+    needs: [prepare, macos, windows]
+    if: github.repository == 'sbb123xiaohao/narrow-signal-code' && needs.prepare.outputs.publish == 'true'
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@v4
+        with:
+          path: release
+          merge-multiple: true
+      - name: Publish the verified installers and SHA-256 files
+        working-directory: release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          VERSION: ${{ needs.prepare.outputs.version }}
+        run: |
+          test "$(gh api "repos/$GITHUB_REPOSITORY/commits/main" --jq .sha)" = "$GITHUB_SHA"
+          assets=()
+          for suffix in windows-x64-setup.exe linux-x64.AppImage macos-arm64.dmg macos-x64.dmg; do
+            file="narrow-signal-code-$VERSION-$suffix"
+            test -s "$file"
+            sha256sum "$file" > "$file.sha256"
+            assets+=("$file" "$file.sha256")
+          done
+          gh release create "v$VERSION" --target "$GITHUB_SHA" --title "Narrow Signal $VERSION" \
+            --notes-file "../docs/releases/$VERSION.md" "${assets[@]}"

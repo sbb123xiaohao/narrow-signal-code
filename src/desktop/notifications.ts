@@ -2,9 +2,8 @@ import { app, Notification, shell } from 'electron';
 import fs from 'node:fs';
 import path from 'node:path';
 import type { NativeReminders } from '../server/reminders.js';
+import { appIdentity, toastActivator } from './windows-identity.js';
 
-const appIdentity='dev.nuvora.code';
-const activator='{86E1B2A3-E013-43E3-ABF4-58244C63B5F4}';
 function shorten(value:string) {
   const line=value.replace(/\s+/g,' ').trim();
   if(Buffer.byteLength(line)<=72)return line;
@@ -20,10 +19,6 @@ function shorten(value:string) {
 export function desktopNotifications(focus:()=>void):NativeReminders {
   let shortcut=false;
   const visible=new Set<Notification>();
-  if(process.platform==='win32'){
-    app.setAppUserModelId(appIdentity);
-    app.setToastActivatorCLSID(activator);
-  }
   const prepare=()=>{
     if(process.platform!=='win32'||shortcut)return true;
     const exe=app.getPath('exe');
@@ -31,11 +26,15 @@ export function desktopNotifications(focus:()=>void):NativeReminders {
     const icon=app.isPackaged ? path.join(process.resourcesPath,'narrow-signal.ico') : path.join(app.getAppPath(),'static','icon.ico');
     try {
       fs.mkdirSync(folder,{recursive:true});
-      shortcut=shell.writeShortcutLink(path.join(folder,'Narrow Signal Reminders.lnk'),'create',{
-        target:exe,cwd:path.dirname(exe),description:'Narrow Signal reminders',
+      // Electron validates <productName>.lnk when registering toast activation.
+      const link=path.join(folder,app.getName()+'.lnk');
+      const exists=fs.existsSync(link);
+      if(exists && shell.readShortcutLink(link).target.toLowerCase()!==exe.toLowerCase())return false;
+      shortcut=shell.writeShortcutLink(link,exists?'update':'create',{
+        target:exe,cwd:path.dirname(exe),description:app.getName(),
         icon:fs.existsSync(icon)?icon:exe,iconIndex:0,
         args:app.isPackaged?'':'"'+app.getAppPath()+'"',
-        appUserModelId:appIdentity,toastActivatorClsid:activator,
+        appUserModelId:appIdentity,toastActivatorClsid:toastActivator,
       });
       return shortcut;
     } catch {return false;}

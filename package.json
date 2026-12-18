@@ -1,7 +1,8 @@
 {
   "name": "narrow-signal-code",
   "productName": "Narrow Signal",
-  "version": "1.0.3",
+  "desktopName": "narrow-signal-code.desktop",
+  "version": "1.1.0",
   "nuvoraWorkspaceSchema": 11,
   "description": "A local-first coding workspace with reviewable edits",
   "type": "module",
@@ -53,6 +54,7 @@
     "pdfjs-dist": "6.5.438",
     "playwright-core": "1.62.1",
     "quickjs-emscripten-core": "0.32.0",
+    "resedit": "1.7.2",
     "saxes": "6.0.0",
     "solid-js": "^1.9.20",
     "tar": "7.5.23",
@@ -84,6 +86,7 @@
     },
     "linux": {
       "target": "AppImage",
+      "syncDesktopName": true,
       "category": "Development",
       "icon": "static/icon.png"
     },

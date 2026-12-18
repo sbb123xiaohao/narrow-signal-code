@@ -22,6 +22,7 @@ export interface CatalogEntry {
   kind:PluginKind;
   selectedFiles:boolean;
   nodeTools?:boolean;
+  workspaceFiles?:boolean;
   sha256:string;
 }
 

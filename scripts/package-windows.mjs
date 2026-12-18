@@ -1,4 +1,5 @@
 import fs from 'node:fs';
+import { appIdentity, toastActivator } from '../src/desktop/windows-identity.ts';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { createRequire } from 'node:module';
@@ -50,6 +51,20 @@ function ensureWindowsX64(file, label) {
   }
 }
 
+function ensureApplicationIcon(exe) {
+  const { Data, NtExecutable, NtExecutableResource, Resource } = require('resedit');
+  const image = NtExecutable.from(fs.readFileSync(exe), { ignoreCert: true });
+  const { entries } = NtExecutableResource.from(image);
+  const group = Resource.IconGroupEntry.fromEntries(entries)[0];
+  const expected = Data.IconFile.from(fs.readFileSync(path.join(root, 'static', 'icon.ico'))).icons;
+  const actual = group?.getIconItemsFromEntries(entries) ?? [];
+  const bytes = item => Buffer.from(item.generate ? item.generate() : item.bin);
+  if (!expected.length || expected.length !== actual.length ||
+      expected.some(({ data }) => !actual.some(item => bytes(item).equals(bytes(data))))) {
+    throw new Error('The first executable icon group must match static/icon.ico.');
+  }
+}
+
 function ensurePayload(app) {
   const exe = path.join(app, 'Nuvora Code.exe');
   const asar = path.join(app, 'resources', 'app.asar');
@@ -82,6 +97,7 @@ function ensurePayload(app) {
     }
   }
   ensureWindowsX64(exe, 'The bundled application');
+  ensureApplicationIcon(exe);
 }
 
 if (args[0] === '--sign-file') {
@@ -105,6 +121,7 @@ if (args[0] === '--sign-file') {
   const app = prebuilt ? path.resolve(prebuilt) : path.join(buildDir, 'win-unpacked');
   const output = path.join(outDir, 'narrow-signal-code-' + version + '-windows-x64-setup.exe');
   const symbols = {
+    APP_ID: appIdentity, TOAST_CLSID: toastActivator,
     APP_VERSION: version, WIN_VERSION: version + '.0', OUT_EXE: output, PAYLOAD_GLOB: path.join(app, '*'),
     APP_ICON: path.join(root, 'static', 'icon.ico'), DATA_TOOL: path.join(root, 'windows', 'data-reset.mjs'),
     BRAND_HEADER: path.join(root, 'windows', 'setup-header.bmp'),

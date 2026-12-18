@@ -9,7 +9,7 @@ export interface PluginView {
 }
 export type PluginPage = PluginView & { id: string };
 interface ScriptProvider { code: string; uses?: string[] }
-export const toolTargets = ['quickjs', 'node', 'mcp', 'openclaw', 'checks', 'search'] as const;
+export const toolTargets = ['quickjs', 'node', 'mcp', 'openclaw', 'checks', 'search', 'workspace'] as const;
 export type ToolTarget = typeof toolTargets[number];
 export type ServiceKind = `service:${string}`;
 const serviceName = /^[a-z][a-z0-9-]{0,47}$/;

@@ -9,7 +9,7 @@ npm ci
 npm run build
 npm run package:source
 NUVORA_RELEASE_SIGNING_KEY_FILE=/path/to/release-private.pem \
-  npm run release:stage -- release/narrow-signal-code-1.0.3-complete.zip release/feed
+  npm run release:stage -- release/narrow-signal-code-1.1.0-complete.zip release/feed
 ```
 
 可在命令末尾追加同版本的桌面文件路径。发布目录含 `manifest.json`、源码 ZIP、`release-public.pem` 与 SHA-256 校验表。先上传对应版本的制品，再替换 HTTPS 上的 `manifest.json`。每个版本的文件名和内容固定。私钥保存在发布机器，客户端配置发布清单 URL 和公钥。一次项目发布也可以仅在内部 HTTPS 服务上完成。
@@ -44,7 +44,7 @@ NUVORA_RELEASE_SIGNING_KEY_FILE=/path/to/release-private.pem \
 0.19.4 起修复首次图形安装时，新目录尚不存在却被判为无效路径的问题。Native validation 会用 [图形向导回归](../tests/windows-installer-ui.ps1) 实际点击欢迎、目录、快捷方式和完成页面，再验证自定义路径、快捷方式、保留数据升级及卸载。仅运行 `/S` 不会经过目录页面，无法覆盖这个问题。可在未安装本应用的 Windows 测试环境执行：
 
 ```powershell
-./tests/windows-installer-ui.ps1 -Setup ./release/narrow-signal-code-1.0.3-windows-x64-setup.exe -InstallDirectory "$env:LOCALAPPDATA\Narrow Signal Installer Tests\新目录\Narrow Signal"
+./tests/windows-installer-ui.ps1 -Setup ./release/narrow-signal-code-1.1.0-windows-x64-setup.exe -InstallDirectory "$env:LOCALAPPDATA\Narrow Signal Installer Tests\新目录\Narrow Signal"
 ```
 
 该命令要求目标目录尚不存在；测试后应用保持安装，可继续验证并使用目标目录中的卸载程序清理。
@@ -60,3 +60,11 @@ NUVORA_RELEASE_SIGNING_KEY_FILE=/path/to/release-private.pem \
 可在 GitHub 的 **Native validation** 工作流手动跑 Windows、macOS、Linux 桌面启动检查，以及 Android、iOS 模拟器构建。工作流输出验收所用制品。签名、真机安装和提交商店使用发布者的账号执行。
 
 [Electron Builder 平台签名](https://www.electron.build/code-signing) · [Apple Developer ID](https://developer.apple.com/developer-id/)
+
+## GitHub 桌面发布
+
+先在本机从待提交源码构建并核验 Windows x64 安装包、图标、版本和 SHA-256。检查允许列表、提交差异和许可证，准备对应的 `docs/releases/<版本>.md`。只有目标仓库 `main` 上标题精确匹配 `Release Narrow Signal v<版本>` 的推送才触发自动发布。手动运行 **Release build** 和推送版本标签只生成构建制品。
+
+工作流从同一提交构建三端，检查 Windows 安装后的快捷方式、Linux 桌面入口及 macOS 双架构签名与磁盘映像。全部通过且分支仍指向该提交时创建 Release，并为每个附件生成独立 SHA-256 文件。不同构建的时间戳可能不同，下载时使用 Release 随附的校验值。没有发布者签名或公证。
+
+Windows 安装器使用 `Narrow Signal.lnk` 作为开始菜单和通知的共同入口。桌面沿用 `Narrow Signal Code.lnk`。两处都指向同一个应用标识和 ICO 文件。若升级后固定的旧磁贴仍显示缓存图标，可取消固定后从开始菜单重新固定。

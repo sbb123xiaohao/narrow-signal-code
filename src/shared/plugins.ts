@@ -34,7 +34,13 @@ interface ToolDescription {
   parameters: Record<string, PluginParameter>;
 }
 
+export const workspaceOperations = [
+  'list-directory', 'find-files', 'read-lines', 'search-text', 'list-symbols', 'find-references', 'compare-files',
+] as const;
+export type WorkspaceOperation = typeof workspaceOperations[number];
+
 export type PluginTool = ToolDescription & (
+  { files: 'workspace'; workspace: WorkspaceOperation; code?: never; runtime?: never; permissions?: never; openClaw?: never; mcp?: never } |
   { files: 'none' | 'selected'; code: string; runtime?: 'quickjs'; permissions?: never; openClaw?: never; mcp?: never } |
   { files: 'none' | 'selected'; code: string; runtime: 'node'; permissions: PluginPermission[]; openClaw?: never; mcp?: never } |
   { files: 'none'; openClaw: string; code?: never; runtime?: never; permissions?: never; mcp?: never } |

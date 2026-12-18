@@ -7,6 +7,12 @@ import { ReleaseManager, updateOptions } from '../server/releases.js';
 import { workspaceHome } from '../server/schedule-tick.js';
 import { workspaceSchemaVersion } from '../server/workspace-schema.js';
 import { startDesktopRelease } from './release-startup.js';
+import { appIdentity, toastActivator } from './windows-identity.js';
+
+if (process.platform === 'win32') {
+  app.setAppUserModelId(appIdentity);
+  app.setToastActivatorCLSID(toastActivator);
+}
 
 // Retain the Electron profile used before the brand change (vault, updates and window state).
 const customProfile = app.commandLine.getSwitchValue('user-data-dir');
