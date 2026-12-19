@@ -1,6 +1,7 @@
 param(
   [Parameter(Mandatory = $true)][string]$Setup,
-  [Parameter(Mandatory = $true)][string]$InstallDirectory
+  [Parameter(Mandatory = $true)][string]$InstallDirectory,
+  [switch]$SelectParent
 )
 
 # Installs through the actual wizard into a new folder. The caller checks and
@@ -63,6 +64,14 @@ public static class NuvoraInstallerUi {
 $start = New-Object Diagnostics.ProcessStartInfo
 $start.FileName = $Setup
 $start.Arguments = '/D=' + $InstallDirectory
+if ($SelectParent) {
+  $parent = Split-Path -Parent $InstallDirectory
+  if ((Split-Path -Leaf $InstallDirectory) -ne 'Narrow Signal Code' -or
+      !(Test-Path -LiteralPath (Join-Path $parent 'keep.txt'))) {
+    throw 'Parent regression requires a dedicated fixture with keep.txt and a new Narrow Signal Code child.'
+  }
+  $start.Arguments = '/D=' + $parent
+}
 $start.WorkingDirectory = Split-Path -Parent $Setup
 $start.UseShellExecute = $false
 $start.CreateNoWindow = $true
@@ -72,6 +81,7 @@ $process = [Diagnostics.Process]::Start($start)
 $timer = [Diagnostics.Stopwatch]::StartNew()
 $lastPage = ''
 $lastClick = -1000
+$confirmedParent = $false
 $pages = New-Object 'System.Collections.Generic.HashSet[string]'
 try {
   while (-not $process.HasExited -and $timer.Elapsed.TotalSeconds -lt 120) {
@@ -82,7 +92,14 @@ try {
       $next = [NuvoraInstallerUi]::GetDlgItem($window, 1)
       $label = [NuvoraInstallerUi]::Text($next)
       $content = @([NuvoraInstallerUi]::Contents($window))
-      if ($label -notmatch 'Next|Install|Finish|下一步|安装|完成') {
+      if ($SelectParent -and !$confirmedParent -and ($content -join '|').Contains($InstallDirectory)) {
+        $yes = [NuvoraInstallerUi]::GetDlgItem($window, 6)
+        if ($yes -ne [IntPtr]::Zero -and [NuvoraInstallerUi]::IsWindowVisible($yes)) {
+          $confirmedParent = [NuvoraInstallerUi]::PostMessage($window, 0x111, [IntPtr]6, $yes)
+          continue
+        }
+      }
+      if ($label -notmatch 'Next|Install|Finish|Close|下一步|安装|完成|关闭') {
         throw ('Unexpected installer dialog: ' + ($content -join ' | '))
       }
       if (-not [NuvoraInstallerUi]::IsWindowEnabled($next)) { continue }
@@ -104,6 +121,9 @@ try {
   if (-not $process.HasExited) { throw 'Installer wizard did not finish within 120 seconds.' }
   if ($process.ExitCode -ne 0) { throw "Installer exited with code $($process.ExitCode)." }
   if ($pages.Count -lt 4) { throw 'Welcome, directory, shortcuts and finish pages were not all exercised.' }
+  if ($SelectParent -and (!$confirmedParent -or (Get-Content -LiteralPath (Join-Path $parent 'keep.txt') -Raw) -ne 'keep')) {
+    throw 'Setup did not confirm the independent subfolder or changed the parent fixture.'
+  }
   if (!(Test-Path -LiteralPath (Join-Path $InstallDirectory 'Nuvora Code.exe')) -or
       (Get-ItemPropertyValue -LiteralPath $registration -Name InstallLocation) -ne $InstallDirectory) {
     throw 'Installer did not register the selected new directory.'

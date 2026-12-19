@@ -23,7 +23,7 @@ ${StrStr}
 !define PRODUCT "Narrow Signal"
 !define SHORTCUT "Narrow Signal Code"
 !define APP_EXE "Nuvora Code.exe"
-!define SHORTCUT_ICON "resources\narrow-signal.ico"
+!define LEGACY_ICON "resources\narrow-signal.ico"
 !define UNINSTALL_EXE "Uninstall Narrow Signal.exe"
 !define GUID "c6ae03d5-1508-5046-bd1e-d105074e41b3"
 !define INSTALL_KEY "Software\${GUID}"
@@ -79,8 +79,8 @@ LangString UnregisteredFolder ${LANG_ENGLISH} "The selected folder $INSTDIR is n
 LangString UnregisteredFolder ${LANG_SIMPCHINESE} "所选目录 $INSTDIR 不是空目录，请选择独立的空目录安装。"
 LangString Downgrade ${LANG_ENGLISH} "Version $InstalledVersion is newer than this package. Use Setup for that version or a later version."
 LangString Downgrade ${LANG_SIMPCHINESE} "已安装的 $InstalledVersion 比此安装包更新。请使用同版或更新的安装包。"
-LangString SilentSame ${LANG_ENGLISH} "Reinstalling the same version requires interactive confirmation to delete local data."
-LangString SilentSame ${LANG_SIMPCHINESE} "同版本重装需要在安装界面确认删除本机数据。"
+LangString SilentSame ${LANG_ENGLISH} "Open the installer without /S to repair this version."
+LangString SilentSame ${LANG_SIMPCHINESE} "请打开安装向导修复当前版本，不要使用 /S 参数。"
 LangString VersionChanges ${LANG_ENGLISH} "Installed $InstalledVersion    Setup ${APP_VERSION}"
 LangString VersionChanges ${LANG_SIMPCHINESE} "已安装 $InstalledVersion    安装包 ${APP_VERSION}"
 LangString ModeHeader ${LANG_ENGLISH} "Installation options"
@@ -89,6 +89,8 @@ LangString ModeSubheader ${LANG_ENGLISH} "Choose how Setup handles local Narrow 
 LangString ModeSubheader ${LANG_SIMPCHINESE} "选择如何处理 Narrow Signal 的本机数据。"
 LangString KeepData ${LANG_ENGLISH} "Keep local data and update"
 LangString KeepData ${LANG_SIMPCHINESE} "保留数据并更新"
+LangString RepairInstall ${LANG_ENGLISH} "Keep local data and repair the application"
+LangString RepairInstall ${LANG_SIMPCHINESE} "保留数据并修复程序"
 LangString EraseInstall ${LANG_ENGLISH} "Delete local data and install"
 LangString EraseInstall ${LANG_SIMPCHINESE} "删除数据并安装"
 LangString EraseReinstall ${LANG_ENGLISH} "Delete local data and reinstall"
@@ -161,10 +163,19 @@ LangString LaunchApp ${LANG_ENGLISH} "Open Narrow Signal after closing Setup"
 LangString LaunchApp ${LANG_SIMPCHINESE} "关闭向导后打开 Narrow Signal"
 LangString InstallLocation ${LANG_ENGLISH} "Install location"
 LangString InstallLocation ${LANG_SIMPCHINESE} "安装位置"
-LangString InstallLocationDetail ${LANG_ENGLISH} "Choose an empty folder on a local drive."
-LangString InstallLocationDetail ${LANG_SIMPCHINESE} "在本地磁盘上选择一个空文件夹。"
+LangString InstallLocationDetail ${LANG_ENGLISH} "Select an empty folder or browse to a parent folder for Narrow Signal."
+LangString InstallLocationDetail ${LANG_SIMPCHINESE} "可直接指定空目录，也可浏览选择磁盘或已有文件的目录，程序将使用独立子目录。"
 LangString ChooseFolder ${LANG_ENGLISH} "Browse…"
 LangString ChooseFolder ${LANG_SIMPCHINESE} "浏览…"
+
+LangString UseChild ${LANG_ENGLISH} "Use this separate folder to keep existing files untouched?$\r$\n$INSTDIR"
+LangString UseChild ${LANG_SIMPCHINESE} "是否使用以下独立子目录安装？已有文件将保留。$\r$\n$INSTDIR"
+LangString NoWrite ${LANG_ENGLISH} "Setup cannot write to $InstallParent. Choose a writable location or restore the default."
+LangString NoWrite ${LANG_SIMPCHINESE} "无法写入 $InstallParent。请选择有写入权限的目录，或恢复默认位置。"
+LangString UseDefault ${LANG_ENGLISH} "Restore default location"
+LangString UseDefault ${LANG_SIMPCHINESE} "恢复默认位置"
+LangString LongPath ${LANG_ENGLISH} "Choose a shorter folder so all program files fit the Windows installer path limit."
+LangString LongPath ${LANG_SIMPCHINESE} "安装路径过长，部分程序文件无法解压。请选择更短的目录。"
 
 Var InstalledVersion
 Var InstalledFolder
@@ -373,7 +384,6 @@ Function .onInit
     ${If} ${Silent}
       !insertmacro SetupError "$(SilentSame)" 1638
     ${EndIf}
-    StrCpy $Action ""
   ${EndIf}
 FunctionEnd
 
@@ -391,46 +401,126 @@ Function NuvoraDirectoryPage
   ${NSD_CreateButton} 75% 35u 21% 17u "$(ChooseFolder)"
   Pop $0
   ${NSD_OnClick} $0 NuvoraBrowse
+  ${NSD_CreateButton} 10u 62u 40% 17u "$(UseDefault)"
+  Pop $0
+  ${NSD_OnClick} $0 NuvoraUseDefault
   nsDialogs::Show
+FunctionEnd
+
+Function NuvoraUseDefault
+  Pop $0
+  ${NSD_SetText} $WizardPath "$LOCALAPPDATA\Programs\${SHORTCUT}"
+FunctionEnd
+
+# Input $0 is a normalized local path. Output $0 is the proposed destination.
+# Leave empty folders alone. Never turn a shared parent into the app folder.
+Function NuvoraSuggestFolder
+  StrCpy $1 $0 1 -1
+  ${If} $1 == "\"
+    StrCpy $0 $0 -1
+  ${EndIf}
+  StrLen $1 $0
+  ${If} $1 == 2
+    StrCpy $0 "$0\${SHORTCUT}"
+    Return
+  ${EndIf}
+  ${DirState} "$0" $1
+  ${If} $1 == 1
+    ${GetFileName} "$0" $1
+    ${If} $1 != "${SHORTCUT}"
+    ${AndIf} $1 != "${PRODUCT}"
+    ${AndIfNot} ${FileExists} "$0\${APP_EXE}"
+      StrCpy $0 "$0\${SHORTCUT}"
+    ${EndIf}
+  ${EndIf}
 FunctionEnd
 
 Function NuvoraBrowse
   Pop $0
   ${NSD_GetText} $WizardPath $1
   nsDialogs::SelectFolderDialog "$(InstallLocation)" "$1"
-  Pop $1
-  ${If} $1 != error
-    ${NSD_SetText} $WizardPath "$1"
+  Pop $0
+  ${If} $0 != error
+    Call NuvoraSuggestFolder
+    ${NSD_SetText} $WizardPath "$0"
   ${EndIf}
 FunctionEnd
 
+!macro InstallParentPath
+  ${GetParent} "$INSTDIR" $InstallParent
+  # GetParent returns D: for D:\App. D: alone is drive-relative on Windows.
+  StrLen $0 $InstallParent
+  ${If} $0 == 2
+    StrCpy $InstallParent "$InstallParent\"
+  ${EndIf}
+!macroend
+
 Function NuvoraDirectoryLeave
-  ${NSD_GetText} $WizardPath $INSTDIR
-  ${If} $INSTDIR == ""
+  # Read the unmodified input before NSIS sanitizes special path variables.
+  ${NSD_GetText} $WizardPath $2
+  StrCpy $1 $2 2 1
+  ${If} $1 != ":\"
+  ${AndIf} $1 != ":/"
     MessageBox MB_OK|MB_ICONSTOP "$(InvalidDirectory)"
     Abort
   ${EndIf}
-  # NSIS GetFullPathName requires an existing path. A new install folder does not
-  # exist yet, so use the Windows API to normalize it without creating it first.
-  System::Call 'kernel32::GetFullPathNameW(w "$INSTDIR", i ${NSIS_MAX_STRLEN}, w .r0, p 0) i.r1'
+  System::Call 'kernel32::GetFullPathNameW(w r2, i ${NSIS_MAX_STRLEN}, w .r0, p 0) i.r1'
   ${If} $1 == 0
   ${OrIf} $1 >= ${NSIS_MAX_STRLEN}
     MessageBox MB_OK|MB_ICONSTOP "$(InvalidDirectory)"
     Abort
   ${EndIf}
+  StrCpy $2 $0
+  Call NuvoraSuggestFolder
   StrCpy $INSTDIR $0
-  ${GetRoot} "$INSTDIR" $0
   ${If} $INSTDIR == ""
-  ${OrIf} $INSTDIR == "$0\"
-  ${OrIf} $INSTDIR == "$0"
+  ${OrIf} $INSTDIR != $0
     MessageBox MB_OK|MB_ICONSTOP "$(InvalidDirectory)"
     Abort
   ${EndIf}
-  ${DirState} "$INSTDIR" $0
-  ${If} $0 == 1
+  ${DirState} "$INSTDIR" $1
+  ${If} $1 == 1
     MessageBox MB_OK|MB_ICONSTOP "$(UnregisteredFolder)"
     Abort
   ${EndIf}
+  ${If} $2 != "$INSTDIR"
+  ${AndIf} $2 != "$INSTDIR\"
+    MessageBox MB_YESNO|MB_ICONQUESTION "$(UseChild)" IDYES use_child
+    Abort
+use_child:
+  ${EndIf}
+  ${NSD_SetText} $WizardPath "$INSTDIR"
+  # Include the longest bundled filename and the staging subfolder in MAX_PATH.
+  !insertmacro InstallParentPath
+  StrLen $0 "$INSTDIR"
+  StrLen $1 "$InstallParent\nswFFFF.tmp"
+  ${If} $0 > 163
+  ${OrIf} $1 > 163
+    MessageBox MB_OK|MB_ICONSTOP "$(LongPath)"
+    Abort
+  ${EndIf}
+  # Probe the nearest existing parent without creating the chosen folder.
+  ${Do}
+    ${If} ${FileExists} "$InstallParent\*.*"
+      ${ExitDo}
+    ${EndIf}
+    StrLen $1 $InstallParent
+    ${If} $1 <= 3
+      ${ExitDo}
+    ${EndIf}
+    ${GetParent} "$InstallParent" $InstallParent
+    StrLen $1 $InstallParent
+    ${If} $1 == 2
+      StrCpy $InstallParent "$InstallParent\"
+    ${EndIf}
+  ${Loop}
+  ClearErrors
+  GetTempFileName $0 "$InstallParent"
+  ${If} ${Errors}
+    MessageBox MB_OK|MB_ICONSTOP "$(NoWrite)"
+    Abort
+  ${EndIf}
+  Delete "$0"
 FunctionEnd
 
 Function NuvoraShortcutPage
@@ -463,9 +553,11 @@ Function NuvoraModePage
     ${NSD_CreateRadioButton} 6u 45u 100% 17u "$(EraseInstall)"
     Pop $CleanOption
   ${Else}
-    ${NSD_CreateRadioButton} 6u 23u 100% 17u "$(EraseReinstall)"
+    ${NSD_CreateRadioButton} 6u 23u 100% 17u "$(RepairInstall)"
+    Pop $KeepOption
+    ${NSD_Check} $KeepOption
+    ${NSD_CreateRadioButton} 6u 45u 100% 17u "$(EraseReinstall)"
     Pop $CleanOption
-    ${NSD_Check} $CleanOption
   ${EndIf}
   ${NSD_CreateLabel} 0u 72u 100% 22u "$(EraseDescription)"
   Pop $0
@@ -584,7 +676,7 @@ Section "Narrow Signal"
     !insertmacro SetupError "$(ChangedInstall)" 1603
   ${EndIf}
   ${If} $Relation == "same"
-  ${AndIf} $Action != "clean"
+  ${AndIf} ${Silent}
     !insertmacro SetupError "$(SilentSame)" 1638
   ${EndIf}
   ${If} $Relation != "fresh"
@@ -595,7 +687,7 @@ Section "Narrow Signal"
   ${EndIf}
 
   # Staging beside the chosen folder also supports installation on another drive.
-  ${GetParent} "$INSTDIR" $InstallParent
+  !insertmacro InstallParentPath
   ClearErrors
   CreateDirectory "$InstallParent"
   GetTempFileName $Stage "$InstallParent"
@@ -603,12 +695,15 @@ Section "Narrow Signal"
     !insertmacro SetupError "$(CannotStage)" 1603
   ${EndIf}
   Delete "$Stage"
-  CreateDirectory "$Stage"
   StrCpy $BackupDir "$Stage.old"
   SetOutPath "$Stage"
+  ${If} ${Errors}
+    !insertmacro SetupError "$(CannotStage)" 1603
+  ${EndIf}
   ClearErrors
   File /r "${PAYLOAD_GLOB}"
-  File /oname=$Stage\${SHORTCUT_ICON} "${APP_ICON}"
+  # Pinned copies of old shortcuts can still reference the standalone icon.
+  File /oname=$Stage\${LEGACY_ICON} "${APP_ICON}"
   WriteUninstaller "$Stage\${UNINSTALL_EXE}"
   ${If} ${Errors}
     SetOutPath "$TEMP"
@@ -684,7 +779,7 @@ Section "Narrow Signal"
   WriteRegStr HKCU "${UNINSTALL_KEY}" "DisplayVersion" "${APP_VERSION}"
   WriteRegStr HKCU "${UNINSTALL_KEY}" "InstallLocation" "$INSTDIR"
   WriteRegStr HKCU "${UNINSTALL_KEY}" "Publisher" "Narrow Signal contributors"
-  WriteRegStr HKCU "${UNINSTALL_KEY}" "DisplayIcon" "$INSTDIR\${SHORTCUT_ICON}"
+  WriteRegStr HKCU "${UNINSTALL_KEY}" "DisplayIcon" "$INSTDIR\${APP_EXE},0"
   WriteRegStr HKCU "${UNINSTALL_KEY}" "UninstallString" '"$INSTDIR\${UNINSTALL_EXE}"'
   WriteRegStr HKCU "${UNINSTALL_KEY}" "QuietUninstallString" '"$INSTDIR\${UNINSTALL_EXE}" /S'
   WriteRegDWORD HKCU "${UNINSTALL_KEY}" "NoModify" 1
@@ -799,7 +894,7 @@ Section "Uninstall"
 
   # Move the program directory before touching data or startup registrations.
   # A locked target leaves the registered installation and user files intact.
-  ${GetParent} "$INSTDIR" $InstallParent
+  !insertmacro InstallParentPath
   ClearErrors
   GetTempFileName $BackupDir "$InstallParent"
   ${If} ${Errors}

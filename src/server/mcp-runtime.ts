@@ -13,6 +13,7 @@ import type { McpToolMapping, PluginArguments, PluginManifest } from '../shared/
 import type { McpServerConfig, McpServerView, McpToolSummary } from '../shared/mcp.js';
 import { version } from '../shared/version.js';
 import type { Store } from './store.js';
+import { listContext, previewContext } from './mcp-context.js';
 
 const messageLimit = 1_048_576;
 const options = { strict: false, validateFormats: false, ownProperties: true, addUsedSchema: false };
@@ -86,7 +87,7 @@ function config(input: unknown): McpServerConfig {
   return { ...common, transport: 'stdio', command, args: input.args, cwd: directory, env };
 }
 
-type Connection = { client: Client; config: McpServerConfig };
+type Connection = { client: Client; config: McpServerConfig; catalog?: Awaited<ReturnType<typeof listContext>> };
 
 export class McpConnections {
   constructor(privateStore: Store) { this.store = privateStore; }
@@ -194,10 +195,39 @@ export class McpConnections {
     }
     return pending;
   }
+  async context(project: string, server: McpServerConfig, request: { action: string; key?: unknown; values?: unknown }, signal?: AbortSignal) {
+    const key = this.key(project, server.id);
+    const pending = this.pool.get(key);
+    if (!pending || !this.connected.has(key)) throw new Problem(409, 'mcp_changed');
+    const connection = await pending;
+    const check = () => {
+      if (this.pool.get(key) !== pending || connection.config.revision !== server.revision ||
+          this.get(project, server.id)?.revision !== server.revision) throw new Problem(409, 'mcp_changed');
+      signal?.throwIfAborted();
+    };
+    check();
+    try {
+      if (request.action === 'catalog') {
+        const items = await listContext(connection.client, signal);
+        check();
+        connection.catalog = items;
+        return { items };
+      }
+      const item = connection.catalog?.find(entry => entry.key === request.key);
+      if (!item) throw new Problem(409, 'mcp_changed');
+      const result = await previewContext(connection.client, item, request.values, signal);
+      check();
+      return result;
+    } catch (error) {
+      check();
+      throw error instanceof Problem ? error : new Problem(502, 'mcp_connect');
+    }
+  }
   private async definitions(project: string, server: McpServerConfig, signal?: AbortSignal) {
     const { client, config } = await this.connect(project, server, signal);
     if (config.revision !== server.revision) throw new Problem(409, 'mcp_changed');
     const tools: Tool[] = [];
+    if (!client.getServerCapabilities()?.tools) return { client, tools };
     const cursors = new Set<string>();
     let cursor: string | undefined;
     do {

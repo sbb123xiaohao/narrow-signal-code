@@ -1,4 +1,5 @@
 import { pluginLabels } from '../shared/plugin-labels.js';
+import { bindPreferenceSearch, revealPreference } from './preference-search.js';
 import { runtimeSettings } from './runtime-settings.js';
 import { themePicker } from './theme-picker.js';
 import {t,lang,languages} from './i18n.js';
@@ -19,8 +20,6 @@ import {sandboxModes, type IsolationBackendStatus} from '../shared/permissions.j
 import {sandboxModeLabel,sandboxSummary} from './sandbox-labels.js';
 export let section='models';
 let settingsTicket=0, loadingSection='';
-let otherWorkBoot:WorkspaceBoot|undefined;
-let workConnections:ConnectionsSnapshot|undefined;
 let candidate:ModelDraft|null=null;
 let selectedService:string|null=null;
 const chatGptService='chatgpt-plan';
@@ -40,8 +39,8 @@ export function accountScreen(recover:boolean,form?:HTMLFormElement|null){
 }
 export const field=(key:string,body:string)=>`<label class="field"><span>${E(t(key))}</span>${body}</label>`;
 const input=(name:string,value:unknown,type='text',extra='')=>`<input name="${E(name)}" type="${E(type)}" value="${E(value)}" ${extra}>`;
-const check=(name:string,yes:boolean,label:string)=>`<label class="preference-row preference-switch">
-  <span>${E(t(label))}</span><input name="${E(name)}" type="checkbox" role="switch" ${yes?'checked':''}>
+const check=(name:string,yes:boolean,label:string,mark?:string)=>`<label class="preference-row preference-switch">
+  <span>${mark?icon(mark,17):''}${E(t(label))}</span><input name="${E(name)}" type="checkbox" role="switch" ${yes?'checked':''}>
 </label>`;
 const save=()=>`<footer class="preferences-save"><button class="btn primary" type="submit">${icon('check',16)} ${E(t('save'))}</button></footer>`;
 const contextPresets=[['8192','8K'],['12288','12K'],['32768','32K'],['65536','64K'],['131072','128K'],['262144','256K'],['524288','512K'],['1048576','1M']];
@@ -136,7 +135,7 @@ function models(){
       <summary>${E(t('advancedModelSettings'))}</summary>
       ${field('env',input('env',model.env))}
       <section class="preferences-section">
-        <h4>${E(t('preferencesGeneration'))}</h4>
+        <h4>${E(t('preferencesGeneration'))} · ${E(t(daily?'dailyCore':'workCore'))}</h4>
         <div class="preference fields-card">
           <div class="fieldgrid">
             ${field('window',input('context',model.context,'number','id="context-window" min="1024" max="2000000" required'))}
@@ -166,7 +165,7 @@ function models(){
 function wslConnectionFields(connections:ConnectionsSnapshot, activeDistro=connections.wslDistro) {
   const distros=connections.wslDistros;
   return `<div class="connection-header">
-    <span class="preference-label"><strong>${E(t('wslDistributions'))}</strong><small>${E(t('workCore'))} · 日常核心不使用此项</small></span>
+    <span class="preference-label"><strong>${E(t('wslDistributions'))}</strong><small>${E(t('workCore'))}</small></span>
     <div class="connection-actions">
       <button type="button" class="btn subtle" data-act="refresh-wsl">${E(t('refresh'))}</button>
       ${distros.length?`<button type="button" class="btn subtle" data-act="start-wsl">${E(t('wslStart'))}</button>`:''}
@@ -180,7 +179,6 @@ export async function refreshWslSettings(button: HTMLElement | undefined, result
   if(!row)return false;
   const connections=result??await api<ConnectionsSnapshot>('connections',undefined,'work');
   if(!row.isConnected||!modal.open)return false;
-  workConnections=connections;
   const selection=row.querySelector<HTMLSelectElement>('select[name="wslDistro"]')?.value;
   const focused=document.activeElement===button;
   row.innerHTML=wslConnectionFields(connections,selection);
@@ -188,49 +186,85 @@ export async function refreshWslSettings(button: HTMLElement | undefined, result
   return true;
 }
 
+// A theme or language change must never wait for WSL or sandbox discovery.
+// Only replace the work-specific fields, so pending edits in the form survive.
+function bindWorkConnections(details: HTMLDetailsElement) {
+  const row=details.querySelector<HTMLElement>('[data-work-connections]')!;
+  const target=core, project=projectId;
+  const current=()=>row.isConnected && modal.open && core===target && projectId===project;
+  let requested=false;
+  details.addEventListener('toggle',async()=>{
+    if (!details.open || requested || !current()) return;
+    requested=true;
+    row.textContent=t('processing');
+    row.setAttribute('aria-busy','true');
+    try {
+      const workBoot=target==='work'?getBoot():await api<WorkspaceBoot>('bootstrap',undefined,'work');
+      const connections=target==='work' && workBoot.connections?.platform==='windows'
+        ? await api<ConnectionsSnapshot>('connections',undefined,'work') : workBoot.connections;
+      if (!current()) return;
+      const sandbox=workBoot.restrictedCommands;
+      row.innerHTML=`
+        ${connections?.platform==='windows'?`<div class="preference-row connection-section" data-wsl-settings>${wslConnectionFields(connections)}</div>`:''}
+        ${sandbox?.platform==='windows'?`<label class="preference-row preference-select">
+          <span class="preference-label"><strong>${E(t('sandboxWindowsMethod'))}</strong><small>${E(t('sandboxWindowsHelp'))} · ${E(t('workCore'))}</small></span>
+          <select name="sandboxMode">${opts(sandboxModes.map(mode=>[mode,sandboxModeLabel(mode)]),workBoot.settings.sandboxMode??'auto')}</select>
+        </label>`:''}
+        ${sandbox?`<p class="hint preference-row" data-sandbox-status role="status">${E(sandboxSummary(sandbox))}</p>`:''}`;
+      restoreGeneral(row);
+      const status=row.querySelector<HTMLElement>('[data-sandbox-status]');
+      if (status) {
+        void api<IsolationBackendStatus>('sandbox/status',undefined,'work').then(result=>{
+          if(current())status.textContent=sandboxSummary(result);
+        }).catch(()=>{});
+      }
+    } catch(error) {
+      if(!current())return;
+      requested=false;
+      row.textContent=error instanceof Error?error.message:t('error');
+    } finally {
+      row.setAttribute('aria-busy','false');
+    }
+  });
+}
+
 function general(){
-  const workBoot = core==='work'?getBoot():otherWorkBoot;
-  const connections = workConnections??workBoot?.connections;
-  const sandbox = workBoot?.restrictedCommands;
+  const {connections,settings,webSearchAvailable}=getBoot();
+  const clouds=settings.cloudConnections??[];
+  const activeCloud=settings.activeCloudId??'';
   const theme = pref('theme');
   return `<form id="general-form" class="preferences-form">
     <div class="preferences-page-heading"><h3>${E(t('general'))}</h3></div>
-    <div class="preference">
-      <label class="preference-row preference-select">
-        <span>${icon('lang',17)}${E(t('language'))}</span>
-        <select name="locale">${opts(languages,lang())}</select>
-      </label>
-    </div>
     <section class="preferences-section">
       ${themePicker(theme)}
-      <div class="preference">
-        ${check('motion',pref('motion')==='on','motion')}
+      <div class="preference general-group">
+        <label class="preference-row preference-select">
+          <span>${icon('lang',17)}${E(t('language'))}</span>
+          <select name="locale">${opts(languages,lang())}</select>
+        </label>
+        ${check('motion',pref('motion')==='on','motion','motion')}
         <div class="preference-row preference-media">
-          <span><strong>${E(t('background'))}</strong><small>PNG · JPEG · WebP · GIF · MP4 · WebM / 40 MiB</small></span>
+          <span>${icon('picture',17)}<span class="preference-label"><strong>${E(t('background'))}</strong><small>PNG · JPEG · WebP · GIF · MP4 · WebM / 40 MiB</small></span></span>
           <div class="actions">${btn('background',t('choose'),'files','btn')}${hasBg()?btn('remove-bg',t('remove'),'close','btn'):''}</div>
         </div>
-        ${check('sound',pref('sound')==='on','sound')}
+        ${check('sound',pref('sound')==='on','sound','speaker')}
       </div>
     </section>
     <section class="preferences-section">
-      <h4>${E(t('preferencesGeneration'))}</h4>
-      <div class="preference">
-        ${check('trim',getBoot().settings.trim,'trim')}
-        ${getBoot().webSearchAvailable?'':`<p class="hint">${E(t('webSearchSetup'))}</p>`}
+      <h4>${E(t('preferencesGeneration'))} · ${E(t(daily?'dailyCore':'workCore'))}</h4>
+      <div class="preference general-group">
+        ${check('trim',getBoot().settings.trim,'trim','context')}
+        ${webSearchAvailable?'':`<div class="preference-row" data-search-setup tabindex="-1">
+          <span>${icon('search',17)}<span class="preference-label"><strong>${E(t('webSearchTool'))}</strong><small>${E(t('webSearchSetup'))}</small></span></span>
+        </div>`}
       </div>
     </section>
-    ${(()=>{
-      const clouds=getBoot().settings.cloudConnections??[];
-      const activeCloud=getBoot().settings.activeCloudId??'';
-      return `<section class="preferences-section">
-      <h4>${E(t('otherConnections'))}</h4>
+    <details class="preferences-section general-connections">
+      <summary>${icon('plugin',17)}<span>${E(t('cloudConnections'))}${connections?.platform==='windows'?' · WSL':''} · ${E(t('sandboxMethod'))}</span>${icon('chev',16)}</summary>
       <div class="preference">
-        ${connections?.platform==='windows'?`<div class="preference-row connection-section" data-wsl-settings>${wslConnectionFields(connections)}</div>` : ''}
+        <div data-work-connections aria-live="polite"></div>
         <div class="preference-row connection-section">
-          <div class="connection-header">
-            <span><strong>${E(t('cloudConnections'))}</strong></span>
-          </div>
-          <p class="hint">${E(t('cloudProfileHelp'))}</p>
+          <p class="hint">${E(t(daily?'dailyCore':'workCore'))} · ${E(t('cloudProfileHelp'))}</p>
           ${clouds.length?`<div class="connection-list">${clouds.map(c=>`<div class="connection-item">
             <label class="connection-radio"><input type="radio" name="activeCloudId" value="${E(c.id)}" ${c.id===activeCloud?'checked':''}><span><b>${E(c.name)}</b> <small>${E(c.kind||'custom')} · ${E(c.endpoint)}</small></span></label>
             <button type="button" class="btn subtle" data-act="remove-cloud-conn" data-v="${E(c.id)}">${E(t('remove'))}</button>
@@ -247,14 +281,8 @@ function general(){
             <button type="button" class="btn" data-act="add-cloud-conn">${E(t('cloudConnAdd'))}</button>
           </div>
         </div>
-        ${workBoot&&sandbox?.platform==='windows'?`<label class="preference-row preference-select">
-          <span class="preference-label"><strong>${E(t('sandboxWindowsMethod'))}</strong><small>${E(t('sandboxWindowsHelp'))}（仅${E(t('workCore'))}生效）</small></span>
-          <select name="sandboxMode">${opts(sandboxModes.map(mode=>[mode,sandboxModeLabel(mode)]),workBoot.settings.sandboxMode??'auto')}</select>
-        </label>`:''}
-        ${sandbox?`<p class="hint preference-row" data-sandbox-status role="status">${E(sandboxSummary(sandbox))}</p>`:''}
       </div>
-    </section>`;
-    })()}
+    </details>
     ${save()}
   </form>`;
 }
@@ -346,39 +374,38 @@ async function updateRemote(current:()=>boolean){
 const preferencePages = [
   { id:'general', icon:'sliders', render:general },
   { id:'shortcuts', icon:'keyboard', render:() => '<div data-shortcut-settings></div>' },
-  { id:'permissions', icon:'settings', render:() => '<div data-permission-settings></div>' },
+  { id:'permissions', icon:'shield', render:() => '<div data-permission-settings></div>' },
   { id:'personalization', icon:'appearance', render:personalization },
   { id:'desktopPet', icon:'pet', render:desktopPetSettings },
   { id:'models', icon:'model', render:models },
   { id:'skills', icon:'skill', render:skills, needsProject:true },
   { id:'plugins', icon:'plugin', render:plugins, needsProject:true },
-  { id:'runtime', icon:'sliders', render:runtimeSettings, needsProject:true },
+  { id:'runtime', icon:'blocks', render:runtimeSettings, needsProject:true },
   { id:'sync', icon:'sync', render:sync },
 ];
 
-export async function settings(tab='models',chooseService=false){
+export async function settings(tab='models',chooseService=false,searchTarget?:string){
+  // Only a navigation result may reuse the current form. Account changes and
+  // other same-page actions still need to refresh even with a search active.
+  if (searchTarget!==undefined && modal.open && modal.dataset.page===tab && !loadingSection) {
+    const search=modal.querySelector<HTMLInputElement>('#preferences-search');
+    if (search?.value) {
+      search.value='';
+      search.dispatchEvent(new Event('input'));
+      if(searchTarget)revealPreference(modal,searchTarget);
+      return;
+    }
+  }
   if (!preferencePages.some(page => page.id===tab)) tab='general';
   const ticket=++settingsTicket;
   const target=core, project=projectId;
   section=tab;candidate=null;selectedService=chooseService?'':null;
-  otherWorkBoot=undefined;
-  workConnections=undefined;
-  const needsWorkBoot=tab==='general'&&target==='daily';
-  const needsWsl=tab==='general'&&target==='work'&&getBoot().connections?.platform==='windows';
   loadingSection=['sync','personalization'].includes(tab)||(tab==='desktopPet'&&window.nuvoraWindow?.desktopPetVisible)||
-    (tab==='models'&&!modelCatalogLoaded())||needsWorkBoot||needsWsl?tab:'';
+    (tab==='models'&&!modelCatalogLoaded())?tab:'';
   paintSettings();
   const current=()=>ticket===settingsTicket&&target===core&&project===projectId&&modal.open&&modal.dataset.layout==='preferences'&&section===tab;
   if(loadingSection){
     try{
-      if(needsWorkBoot){
-        const boot=await api<WorkspaceBoot>('bootstrap',undefined,'work');
-        if(current())otherWorkBoot=boot;
-      }
-      if(needsWsl){
-        const connections=await api<ConnectionsSnapshot>('connections',undefined,'work');
-        if(current())workConnections=connections;
-      }
       if(tab==='sync')await updateRemote(current);
       if(tab==='personalization')await readStartup();
       if(tab==='desktopPet')await readDesktopPetVisibility();
@@ -391,23 +418,36 @@ export async function settings(tab='models',chooseService=false){
     loadingSection='';
     paintSettings();
   }
-  if(tab==='general'){
-    const row=modal.querySelector<HTMLElement>('[data-sandbox-status]');
-    if(row){
-      void api<IsolationBackendStatus>('sandbox/status',undefined,'work').then(status=>{
-        if(current()&&row.isConnected)row.textContent=sandboxSummary(status);
-      }).catch(()=>{});
-    }
-  }
+  if(searchTarget && current())revealPreference(modal,searchTarget);
 }
 const navGroups = [
-  { labelKey: 'general', ids: ['general', 'personalization', 'desktopPet', 'shortcuts'] },
-  { labelKey: 'models', ids: ['models'] },
-  { labelKey: 'extensions', ids: ['skills', 'plugins', 'runtime'] },
-  { labelKey: 'permissions', ids: ['permissions', 'sync'] },
+  { labelKey: 'preferencesInterface', ids: ['general', 'personalization', 'desktopPet', 'shortcuts'] },
+  { labelKey: 'preferencesAI', ids: ['models', 'skills', 'plugins', 'runtime'] },
+  { labelKey: 'preferencesAccess', ids: ['permissions', 'sync'] },
 ];
 
+// Hold only non-secret, user-changed general choices while navigating this
+// preferences dialog. Closing, changing project or switching core discards them.
+const generalDraft = new Map<string,string|boolean>();
+let draftScope='';
+function restoreGeneral(container:HTMLElement) {
+  for (const el of container.querySelectorAll<HTMLInputElement|HTMLSelectElement>('input[name],select[name]')) {
+    const value=generalDraft.get(el.name);
+    if (value===undefined) continue;
+    if(el instanceof HTMLInputElement && el.type==='checkbox') el.checked=Boolean(value);
+    else if(el instanceof HTMLInputElement && el.type==='radio') {
+      if (el.value===value) el.checked=true;
+    } else if(el instanceof HTMLSelectElement && Array.from(el.options).some(item=>item.value===value)) el.value=String(value);
+  }
+}
+
 export function paintSettings() {
+  const scope=core+'|'+projectId;
+  if (!modal.open || modal.dataset.layout!=='preferences' || draftScope!==scope) generalDraft.clear();
+  draftScope=scope;
+  const samePage=modal.open && modal.dataset.page===section && modal.dataset.layout==='preferences';
+  const search=samePage ? modal.querySelector<HTMLInputElement>('#preferences-search')?.value : '';
+  const expanded=samePage && modal.querySelector('.general-connections[open]');
   const selected = preferencePages.find(page => page.id===section) ?? preferencePages[0];
   const pageMap = new Map(preferencePages.map(page => [page.id, page]));
   const navigation = navGroups.map(group => {
@@ -415,7 +455,7 @@ export function paintSettings() {
     if (!items.length) return '';
     return `<div class="prefs-nav-group" data-nav-group>${E(t(group.labelKey))}</div>` + items.map(({id,icon:mark}) => `<button type="button" class="preftab${id===section?' active':''}"
       data-act="pref-tab" data-v="${id}" ${id===section?'aria-current="page"':''}>
-      ${icon(mark,16)}<span>${E(t(id))}</span>
+      ${icon(mark,17)}<span>${E(t(id))}<small hidden></small></span>
     </button>`).join('');
   }).join('');
   const content = loadingSection===section
@@ -427,8 +467,9 @@ export function paintSettings() {
   const sidebar = `<aside class="prefs-sidebar">
     <header class="dialoghead preferences-header">
       <div class="preferences-identity">
-        <span class="preferences-mark" aria-hidden="true">${icon('dualTrack',19)}</span>
+        <img class="preferences-mark" src="/icon.png" alt="" width="26" height="26">
         <h2 id="preferences-title">${E(t('settings'))}</h2>
+        <span class="preference-caption">${E(t(daily?'dailyCore':'workCore'))}</span>
       </div>
       ${ib('close',t('close'),'close','','iconbtn preferences-mobile-close')}
     </header>
@@ -436,7 +477,9 @@ export function paintSettings() {
       ${icon('search',15)}
       <input type="search" id="preferences-search" placeholder="${E(t('preferencesSearch'))}" aria-label="${E(t('preferencesSearch'))}" autocomplete="off">
     </div>
-    <nav class="prefs-nav" aria-label="${E(t('settings'))}">${navigation}</nav>
+    <nav class="prefs-nav" aria-label="${E(t('settings'))}">${navigation}
+      <div class="preferences-empty" role="status" hidden>${E(t('preferencesEmpty'))}</div>
+    </nav>
   </aside>`;
   dialog(`<div class="prefs">${sidebar}
     <div class="prefpage" aria-busy="${loadingSection===section}">
@@ -444,6 +487,22 @@ export function paintSettings() {
       <div class="preferences-content">${content}</div>
     </div></div>`,true,section==='shortcuts'?workspace().mountShortcutSettings:section==='permissions'?workspace().mountPermissionSettings:
     section==='models'?workspace().mountChatGptPlan:undefined);
+  const form=modal.querySelector<HTMLFormElement>('#general-form');
+  if(form) {
+    restoreGeneral(form);
+    form.addEventListener('change',event=>{
+      const el=event.target;
+      if(!(el instanceof HTMLSelectElement || el instanceof HTMLInputElement) ||
+          !['locale','theme','motion','sound','trim','activeCloudId','wslDistro','sandboxMode'].includes(el.name)) return;
+      generalDraft.set(el.name,el instanceof HTMLInputElement && el.type==='checkbox'?el.checked:el.value);
+    });
+  }
+  const connections=modal.querySelector<HTMLDetailsElement>('.general-connections');
+  if (connections) {
+    bindWorkConnections(connections);
+    if (expanded) connections.open=true;
+  }
+  bindPreferenceSearch(modal,search);
 }
 export function addProvider(){
   candidate=null;

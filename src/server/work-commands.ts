@@ -4,10 +4,11 @@ import path from 'node:path';
 import { createHash, randomUUID } from 'node:crypto';
 import { Problem, commandEditLimit, type Edit, type Project } from '../shared/contracts.js';
 import { sandboxBackends, type IsolationBackendStatus, type SandboxBackend } from '../shared/permissions.js';
-import type { InstalledPlugin, PluginArguments } from '../shared/plugins.js';
+import { commandToolSource,type InstalledPlugin,type PluginArguments } from '../shared/plugins.js';
 import { checkedPath, exactFileName, FILE_LIMIT, renameName } from './files.js';
 import { createIsolatedWorkspace, projectSandbox } from './isolation.js';
-import { outputLimit, type SandboxOutput } from './isolation-runtime.js';
+import { captureCommand,saveTranscript } from './command-output.js';
+import { type SandboxOutput } from './isolation-runtime.js';
 import { chosenRuntime, componentObject } from './runtime-components.js';
 import { populateProject, readProjectFile, type ProjectFile, type SandboxSnapshot } from './sandbox-files.js';
 import type { Store } from './store.js';
@@ -32,7 +33,7 @@ export const workCommands: InstalledPlugin = {
   enabled: true,
   revision: 'builtin-restricted-command-1',
   manifest: {
-    format: 'nuvora-plugin-v1', id: 'nuvora-restricted-command', name: 'Narrow Signal Work', version: '1.0.0',
+    format: 'nuvora-plugin-v1', id: commandToolSource, name: 'Narrow Signal Work', version: '1.0.0',
     description: 'Run a local command in an offline project copy under the workspace approval mode.',
     modes: ['build'],
     tools: [{
@@ -127,6 +128,10 @@ function collectCommandEdits(store: Store, project: Project, session: string, me
     const original = originals.get(relative);
     const before = original?.text ?? null;
     if (after === before) continue;
+    if (Buffer.byteLength(after) > FILE_LIMIT || (before && Buffer.byteLength(before) > FILE_LIMIT)) {
+      omitted = true;
+      continue;
+    }
     if (proposals.length + renamed.length === commandEditLimit || pending.get(session, relative)) {
       omitted = true;
       continue;
@@ -161,7 +166,7 @@ function collectCommandEdits(store: Store, project: Project, session: string, me
   // A missing file is evidence of deletion only after a complete export. If
   // an output could not be proposed, keep the original side of any rename.
   if (proposals.length + renamed.length + deletions.length > commandEditLimit || deletions.some(([relative, before]) =>
-    pending.get(session, relative) || readProjectFile(project.root, relative)?.text !== before.text)) {
+    Buffer.byteLength(before.text) > FILE_LIMIT || pending.get(session, relative) || readProjectFile(project.root, relative)?.text !== before.text)) {
     omitted = true;
   }
   if (!omitted) {
@@ -180,11 +185,12 @@ function collectCommandEdits(store: Store, project: Project, session: string, me
 
 // The caller records the result and its file proposals in the same transaction.
 export function recordCommandResult(store: Store, project: Project, session: string, message: string, call: string, run: CommandRun) {
-  const { result, ...output } = run.output;
+  const { result, transcript, ...output } = run.output;
+  const log=transcript ? saveTranscript(store,session,call,transcript) : undefined;
   const changes = output.code === 0 && result
     ? collectCommandEdits(store, project, session, message, call, result, run.seed.originals)
     : { changesOmitted: false, editIds: [] };
-  return { output: { ...output, projectFilesOmitted: run.seed.omitted, changesOmitted: changes.changesOmitted },
+  return { output: { ...output, log, coverage: run.seed.coverage, projectFilesOmitted: run.seed.omitted, changesOmitted: changes.changesOmitted },
     editIds: changes.editIds };
 }
 
@@ -200,7 +206,6 @@ function runVirtualCommand(store: Store, project: Project, revision: string,
   }, 512_000));
   const { code, stdout = '', stderr = '', changes = [] } = reply;
   if (typeof code !== 'number' || !Number.isSafeInteger(code) || typeof stdout !== 'string' || typeof stderr !== 'string' ||
-      Buffer.byteLength(stdout) + Buffer.byteLength(stderr) > outputLimit ||
       !Array.isArray(changes) || changes.length > commandEditLimit) throw new Problem(422, 'runtime_failed', 'sandbox');
   // Only return a diff against files present in this exact, bounded snapshot.
   for (const item of changes) {
@@ -209,7 +214,10 @@ function runVirtualCommand(store: Store, project: Project, revision: string,
         content.includes('\0') || Buffer.byteLength(content) > FILE_LIMIT) throw new Problem(422, 'runtime_failed', 'sandbox');
     files.set(path, content);
   }
-  return { seed, output: { code, stdout, stderr, result: { files, modes: new Map(), omitted: false } } };
+  const capture=captureCommand();
+  capture.stdout(Buffer.from(stdout));
+  capture.stderr(Buffer.from(stderr));
+  return { seed, output: { code, ...capture.finish(), result: { files, modes: new Map(), omitted: false } } };
 }
 
 export async function runProjectCommand(store: Store, project: Project, args: PluginArguments,

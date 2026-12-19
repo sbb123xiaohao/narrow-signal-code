@@ -111,10 +111,10 @@
     --motion-nod: 360ms; --motion-arrive: 340ms; --motion-wave: 420ms; --motion-stretch: 550ms;
 
     /* Light palette. Theme previews read these so they never drift from the real theme. */
-    --light-canvas: #fdfdfa; --light-sidebar: #efefeb; --light-surface: #ffffff; --light-surface-hover: #e4e3dd;
-    --light-ink: #262520; --light-ink-soft: #414039; --light-muted: #5b5a52; --light-faint: #66645c;
-    --light-line: #e1e0d8; --light-line-strong: #c8c7be;
-    --light-accent: #795526; --light-accent-strong: #604017; --light-accent-soft: #eee6d7; --light-accent-text: #704d20;
+    --light-canvas: #ffffff; --light-sidebar: #f5f6f8; --light-surface: #ffffff; --light-surface-hover: #e9ecf0;
+    --light-ink: #1d2025; --light-ink-soft: #343a42; --light-muted: #535d69; --light-faint: #606974;
+    --light-line: #e2e5e9; --light-line-strong: #c4cad1;
+    --light-accent: #3c6786; --light-accent-strong: #2f5570; --light-accent-soft: #e4edf3; --light-accent-text: #2f5a78;
     --light-warning: #81521e; --light-warning-soft: #faf0df;
     --light-error: #a33e47; --light-error-soft: #fae9eb;
     --light-success: #306c54; --light-success-soft: #e6f1eb;

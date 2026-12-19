@@ -9,10 +9,11 @@ import type { SandboxSnapshot } from './sandbox-files.js';
 export const workspaceBytesLimit = 64 * 1024 * 1024;
 export const windowsJobMemoryLimit = 512 * 1024 * 1024;
 export const archiveBytesLimit = workspaceBytesLimit + 8 * 1024 * 1024;
-export const outputLimit = 24_576;
+import { captureCommand, type Transcript } from './command-output.js';
+export { outputLimit } from './command-output.js';
 export const commandTimeout = 15_000;
 export type RunOptions = { signal?: AbortSignal; timeoutMs?: number };
-export type CommandOutput = { code: number | null; stdout: string; stderr: string };
+export type CommandOutput = { code: number | null; stdout: string; stderr: string; transcript?: Transcript };
 export type SandboxOutput = CommandOutput & { result?: SandboxSnapshot };
 
 export interface SandboxWorkspace {
@@ -98,8 +99,7 @@ export async function runSandboxProcess(program: string, args: string[], cwd: st
     cwd, env, windowsHide: true, stdio: [supervisor ? 'pipe' : 'ignore', 'pipe', 'pipe'],
   });
   return await new Promise((resolve, reject) => {
-    const stdout: Buffer[] = [], stderr: Buffer[] = [];
-    let remaining = outputLimit;
+    const capture = captureCommand();
     let failure: Problem | undefined;
     let force: NodeJS.Timeout | undefined;
     function stop(error: Problem) {
@@ -112,17 +112,13 @@ export async function runSandboxProcess(program: string, args: string[], cwd: st
         child.kill('SIGKILL');
       }
     }
-    function collect(target: Buffer[], data: Buffer) {
-      if (remaining > 0) target.push(data.subarray(0, remaining));
-      remaining -= data.length;
-    }
     const cancel = () => stop(new Problem(409, 'tool_cancelled'));
     const deadline = setTimeout(() => stop(new Problem(408, 'isolated_timeout')), timeoutMs);
     signal?.addEventListener('abort', cancel, { once: true });
     if (signal?.aborted) cancel();
     child.stdin?.on('error', () => {});
-    child.stdout?.on('data', (data: Buffer) => collect(stdout, data));
-    child.stderr?.on('data', (data: Buffer) => collect(stderr, data));
+    child.stdout?.on('data', capture.stdout);
+    child.stderr?.on('data', capture.stderr);
     child.once('error', () => { failure ??= new Problem(403, 'isolation_unavailable'); });
     child.once('close', code => {
       clearTimeout(deadline);
@@ -130,8 +126,7 @@ export async function runSandboxProcess(program: string, args: string[], cwd: st
       signal?.removeEventListener('abort', cancel);
       if (failure) return reject(failure);
       resolve({
-        code, stdout: Buffer.concat(stdout).toString('utf8'),
-        stderr: Buffer.concat(stderr).toString('utf8') + (remaining < 0 ? '\n[output truncated]' : ''),
+        code, ...capture.finish(),
       });
     });
   });

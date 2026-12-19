@@ -2,6 +2,7 @@ import { randomUUID } from 'node:crypto';
 import { Problem, nonempty, str } from '../shared/contracts.js';
 import type { Edit } from '../shared/contracts.js';
 import { list, preparePrompt, recordTurn, respond, scheduledReply } from './assistant.js';
+import { currentRun,isReadOnly } from './agent-controls.js';
 import { runAgentLoop } from './agent-loop.js';
 import type { Prompt, ScheduledRequest, Turn, TurnRequest } from './assistant.js';
 import { isVerificationCall } from './work-commands.js';
@@ -117,9 +118,8 @@ async function workStep(turn: Turn, mode: 'plan' | 'build') {
   const {attempt,prepared}=prepareWork(turn,mode,false);
   // An automatic follow-up needs both the original turn and its evidence.
   // If trimming removed either, leave the result available for manual use.
-  const missingReceipt=typeof prepared.system!=='string' && turn.step?.receiptIds.some(id=>
-    !prepared.snapshot?.receiptIds.includes(id) && !prepared.inputs.some(input=>input.toolResults?.some(call=>call.result.id===id)));
-  if (turn.step?.investigation && (prepared.budget.blocker || prepared.inputs.length===1 || missingReceipt)) {
+  if (turn.step?.investigation && !prepared.recovered &&
+      (prepared.budget.blocker || prepared.inputs.length===1 || prepared.missingEvidence)) {
     if (turn.resumed && turn.step.index===turn.resumed.index) throw new Problem(413,'context_large');
     return;
   }
@@ -127,6 +127,12 @@ async function workStep(turn: Turn, mode: 'plan' | 'build') {
   const {selected}=response;
   const blocked: string[] = [], edits: Edit[] = [];
   const seen = new Map<string,string>();
+  const readOnly=isReadOnly(store,session.id);
+  if (readOnly) {
+    blocked.push(...response.parsed.edits.map(edit=>edit.path),...response.parsed.patches.map(edit=>edit.path));
+    response.parsed.edits=[];
+    response.parsed.patches=[];
+  }
   const proposals=[...response.parsed.edits];
   const hunks=new Map<string,Patch[]>();
   for (const patch of response.parsed.patches) {
@@ -170,7 +176,7 @@ async function workStep(turn: Turn, mode: 'plan' | 'build') {
     throw new Problem(502,'provider_format');
   const pluginBlocked = recordTurn(turn, response, edits, attempt, blocked.length);
   turn.signal.throwIfAborted();
-  if (mode === 'build' && edits.length && settings.approval !== 'manual' && store.settings().approval !== 'manual') {
+  if (mode === 'build' && edits.length && currentRun(store,session.id,turn.step?.run)?.status!=='pausing' && settings.approval !== 'manual' && store.settings().approval !== 'manual') {
     try {
       if(blocked.length || response.parsed.invalidBlocks)throw new Problem(409,'changed');
       reviewEdits(store,project.root,session.id,{id:raw.id,action:'apply',edits:edits.map(edit=>edit.id)},true,true);

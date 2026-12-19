@@ -19,7 +19,7 @@ for (const folder of ['server', 'shared', 'desktop', 'sync']) {
   mkdirSync(target, { recursive: true });
   for (const entry of readdirSync(path.join(root, 'src', folder))) {
     if (!entry.endsWith('.ts')) continue;
-    const bundled = (folder==='server'&&['plugin-engine.ts','plugin-node-worker.ts','mcp-runtime.ts','document-worker.ts','releases.ts','word-layout.ts','sandbox-result.ts','openai-identity.ts'].includes(entry)) || (folder==='sync'&&['mail.ts','wechat.ts'].includes(entry));
+    const bundled = (folder==='server'&&['language-worker.ts','plugin-engine.ts','plugin-node-worker.ts','mcp-runtime.ts','document-worker.ts','releases.ts','word-layout.ts','sandbox-result.ts','openai-identity.ts'].includes(entry)) || (folder==='sync'&&['mail.ts','wechat.ts'].includes(entry));
     if (bundled) continue;
     const source = readFileSync(path.join(root, 'src', folder, entry), 'utf8');
     const script = stripTypeScriptTypes(source, { mode: 'strip' });
@@ -57,15 +57,15 @@ await buildEsbuild({
   bundle: true,
   minify: true,
 });
-await buildEsbuild({
-  entryPoints: [path.join(root,'src/server/document-worker.ts')],
-  outfile:path.join(out,'server/document-worker.mjs'),
+for (const name of ['document','language']) await buildEsbuild({
+  entryPoints: [path.join(root,'src/server/'+name+'-worker.ts')],
+  outfile:path.join(out,'server/'+name+'-worker.mjs'),
   target:'node24',
   platform:'node',
   format:'esm',
   bundle:true,
   minify:true,
-  banner:{js:"import { createRequire } from 'node:module'; const require = createRequire(import.meta.url);"},
+  banner:{js:"import { createRequire } from 'node:module'; const require = createRequire(import.meta.url), __filename = import.meta.filename, __dirname = import.meta.dirname;"},
 });
 for (const name of ['releases','word-layout','sandbox-result','mcp-runtime','openai-identity']) await buildEsbuild({
   entryPoints:[path.join(root,'src/server',name+'.ts')],outfile:path.join(out,'server',name+'.js'),
@@ -119,9 +119,10 @@ for (const name of ['quickjs-emscripten-core', '@jitl/quickjs-ffi-types', '@jitl
   cpSync(path.join(root, 'node_modules', name, 'LICENSE'), path.join(notices, name.split('/').at(-1) + '.txt'));
 }
 cpSync(path.join(root,'docs/licenses/saxes.txt'),path.join(notices,'saxes.txt'));
+cpSync(path.join(root,'node_modules/typescript/ThirdPartyNoticeText.txt'),path.join(notices,'typescript-notices.txt'));
 cpSync(path.join(root,'docs/licenses/models-dev.txt'),path.join(notices,'models-dev.txt'));
 cpSync(path.join(root,'docs/licenses/ocr.md'),path.join(notices,'ocr.md'));
-for (const name of ['@modelcontextprotocol/client','@modelcontextprotocol/core','ajv','cross-spawn','jose','pkce-challenge','eventsource','eventsource-parser','zod','fast-uri','fast-deep-equal','json-schema-traverse','require-from-string','path-key','which','shebang-command','shebang-regex','isexe']) {
+for (const name of ['typescript','@modelcontextprotocol/client','@modelcontextprotocol/core','ajv','cross-spawn','jose','pkce-challenge','eventsource','eventsource-parser','zod','fast-uri','fast-deep-equal','json-schema-traverse','require-from-string','path-key','which','shebang-command','shebang-regex','isexe']) {
   const folder=path.join(root,'node_modules',name);
   const file=readdirSync(folder).find(name=>/^licen[sc]e(?:\..*)?$/i.test(name));
   if(file)cpSync(path.join(folder,file),path.join(notices,name.replaceAll('/','-')+'.txt'));

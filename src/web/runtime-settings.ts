@@ -4,6 +4,7 @@ import { getOver } from './state.js';
 import { api, btn, core, E, opts } from './ui.js';
 
 const enabledKinds = () => availableRuntimeKinds(getOver().plugins.filter(row => row.enabled).map(row => row.manifest));
+export const runtimeOptions = () => enabledKinds().filter(kind => supportsRuntime(core, kind));
 
 export function runtimeLabel(kind: RuntimeKind) {
   return isServiceKind(kind) ? t('runtimeService') + ' · ' + kind.slice(8) : t('runtimeKind.' + kind);
@@ -14,7 +15,7 @@ export function runtimeSettings() {
   return `<form id="runtime-components-form" class="preferences-form">
     <div class="preferences-page-heading"><h3>${E(t('runtimeComponents'))}</h3></div>
     <section class="preferences-section">
-      ${enabledKinds().filter(kind => supportsRuntime(core, kind)).map(kind => {
+      ${runtimeOptions().map(kind => {
         const service = isServiceKind(kind);
         const choices: string[][] = overview.plugins
           .filter(plugin => plugin.enabled && plugin.manifest.runtime?.[kind])

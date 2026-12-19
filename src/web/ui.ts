@@ -3,6 +3,11 @@ import {coreFromLocation} from '../shared/core-routing.js';
 import {activeDialog,focusDialog,showDialog} from './modal-focus.js';
 export const E=(v:unknown)=>String(v??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]!));
 const paths:Record<string,string>={
+ shield:'M12 3 4 6v6c0 4 4 8 8 10 4-2 8-6 8-10V6zM9 12l2 2 4-5',
+ blocks:'M3 3h7v7H3zM14 3h7v7h-7zM3 14h7v7H3zM14 14h7v7h-7z',
+ picture:'M3 4h18v16H3zM3 17l5-5 4 4 3-3 6 6M16 8h.01',
+ speaker:'M3 9h4l5-4v14l-5-4H3zM16 9a5 5 0 0 1 0 6M19 6a9 9 0 0 1 0 12',
+ motion:'M3 8h4m-5 4h4m-3 4h4m3-4a6 6 0 1 0 12 0 6 6 0 1 0-12 0',
  appearance:'M12 2v3m0 14v3M2 12h3m14 0h3M5 5l2 2m10 10 2 2M5 19l2-2M17 7l2-2M16 12a4 4 0 1 1-8 0 4 4 0 0 1 8 0Z',
  lang:'M21 12a9 9 0 1 1-18 0 9 9 0 0 1 18 0ZM3 12h18M12 3a16 16 0 0 1 0 18m0-18a16 16 0 0 0 0 18',
  plus:'M12 5v14M5 12h14',minus:'M5 12h14',work:'M3 4h18v16H3zM3 9h18M9 9v11',

@@ -33,11 +33,24 @@ export class SessionRuns {
     };
   }
 
+  cancel(session:string) {
+    this.active.get(session)?.controller.abort();
+  }
+
   stopTool(session: string, id: string) {
     const run = this.active.get(session);
     if (!run || !run.toolId || run.toolId !== id) return false;
     run.controller.abort();
     return true;
+  }
+
+  async wait(session:string,id:string,ms=5000) {
+    const run=this.active.get(session);
+    if (!run || run.toolId!==id) return;
+    let timer:NodeJS.Timeout|undefined;
+    try {
+      await Promise.race([run.done,new Promise<void>(resolve=>{timer=setTimeout(resolve,ms);})]);
+    } finally { clearTimeout(timer); }
   }
 
   async close() {

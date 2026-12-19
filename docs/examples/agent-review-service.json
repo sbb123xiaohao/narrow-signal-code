@@ -1,0 +1,17 @@
+{
+  "format": "nuvora-plugin-v2",
+  "id": "agent-review-service",
+  "name": "Manual commits · 提交审核",
+  "version": "1.0.0",
+  "description": "A guard service for projects where commits are made outside the app. 供守卫调用，阻止在应用内提交。",
+  "modes": [
+    "plan",
+    "build"
+  ],
+  "tools": [],
+  "runtime": {
+    "service:guard": {
+      "code": "return args.event === 'git.before' && args.action === 'commit' ? {decision:'deny',note:'Please commit outside the app.'} : {};"
+    }
+  }
+}

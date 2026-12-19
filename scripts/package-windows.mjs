@@ -77,7 +77,7 @@ function ensurePayload(app) {
     throw new Error('Windows payload version does not match ' + version + '.');
   }
   const files = new Set(listPackage(asar).map(name => name.replaceAll('\\', '/').replace(/^\//, '')));
-  for (const required of ['dist/desktop/main.js', 'dist/server/core-runtime.js', 'dist/server/session-runs.js', 'dist/public/workbench.html', 'dist/server/document-worker.mjs', 'dist/native/sandbox-windows-x64.exe']) {
+  for (const required of ['dist/desktop/main.js', 'dist/server/core-runtime.js', 'dist/server/session-runs.js', 'dist/public/workbench.html', 'dist/server/document-worker.mjs', 'dist/server/language-worker.mjs', 'dist/native/sandbox-windows-x64.exe']) {
     if (!files.has(required)) throw new Error('Windows payload is missing ' + required + '.');
   }
   for (const name of files) {
@@ -86,8 +86,8 @@ function ensurePayload(app) {
     }
   }
   const unpacked = asar + '.unpacked';
-  if (!fs.statSync(path.join(unpacked, 'dist/server/document-worker.mjs'), { throwIfNoEntry:false })?.isFile()) {
-    throw new Error('The document worker must be available outside the application archive.');
+  if (['document','language'].some(name => !fs.statSync(path.join(unpacked, 'dist/server/'+name+'-worker.mjs'), { throwIfNoEntry:false })?.isFile())) {
+    throw new Error('Each worker must be available outside the application archive.');
   }
   ensureWindowsX64(path.join(unpacked, 'dist/native/sandbox-windows-x64.exe'), 'The AppContainer launcher');
   for (const directory of ['cmaps', 'standard_fonts']) {

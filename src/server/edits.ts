@@ -4,6 +4,8 @@ import { readSource, renameName } from './files.js';
 import { ensureEditRecovery, prepareEditBatch, recoverEditBatches, writeEditBatch } from './edit-batches.js';
 import { previewMerge, resolveMerge } from './file-merge.js';
 import type { Store } from './store.js';
+import { beforeHook } from './agent-hooks.js';
+import { isReadOnly } from './agent-controls.js';
 import { approvalPolicy } from './runtime-components.js';
 
 const transitions = {
@@ -121,6 +123,7 @@ export function reviewEdits(store: Store, root: string, session: string, body: R
   }
   const row=store.db.prepare('SELECT s.project FROM sessions s JOIN projects p ON p.id=s.project WHERE s.id=? AND p.root=?').get(session,root);
   if(!row)throw new Problem(404,'missing');
+  if (decision!=='reject' && isReadOnly(store,session)) throw new Problem(403,'agent_readonly');
   const project=String(row.project);
   ensureEditRecovery(store,project);
   const { from, to } = transitions[decision];
@@ -130,6 +133,10 @@ export function reviewEdits(store: Store, root: string, session: string, body: R
       if(update.run(to,edit.before,edit.after,edit.before_mode??null,edit.after_mode??null,edit.id,from).changes!==1)throw new Problem(409,'changed');
     }
   };
+  const paths=selectedEdits(store,session,id,ids).selected.filter(row=>row.status===from).map(row=>row.path);
+  const finish=paths.length && decision!=='reject' ? beforeHook(store,project,'edit',{session,action,paths,automatic}) : undefined;
+  let outcome='failed';
+  try {
   const prepared=store.tx(()=>{
     // Another process can publish a prepared batch between recovery and this transaction.
     if(store.db.prepare('SELECT id FROM edit_batches WHERE project=?').get(project))throw new Problem(409,'changed');
@@ -141,7 +148,7 @@ export function reviewEdits(store: Store, root: string, session: string, body: R
       const policy = approvalPolicy(store, project, 'work', mode, mode === 'manual' ? 'ask' : 'allow',
         { operation: 'edit', paths: pending.map(edit => edit.path) });
       if (policy.decision === 'deny') throw new Problem(403, 'permission_denied');
-      if (automatic && policy.decision === 'ask') return;
+      if (automatic && policy.decision === 'ask') {outcome='review';return;}
     }
     if(decision==='reject'){
       for(const edit of pending)checkRejection(root,edit,exact.has(edit.path));
@@ -167,5 +174,7 @@ export function reviewEdits(store: Store, root: string, session: string, body: R
       throw error;
     }
   }
+  if(outcome!=='review') outcome='done';
   return { ok: true };
+  } finally { finish?.(outcome); }
 }

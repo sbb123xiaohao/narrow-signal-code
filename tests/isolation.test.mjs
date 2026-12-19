@@ -133,7 +133,7 @@ test('portable sandbox snapshots retain UTF-8 and omit binary, linked and oversi
   t.after(() => fs.rmSync(root,{recursive:true,force:true}));
   fs.writeFileSync(path.join(root,'fixture.txt'),'\uFEFF保留\r\n');
   fs.writeFileSync(path.join(root,'binary.txt'),Buffer.from([0,1]));
-  fs.writeFileSync(path.join(root,'large.txt'),Buffer.alloc(129*1024,42));
+  fs.writeFileSync(path.join(root,'large.txt'),Buffer.alloc(2*1024*1024+1,42));
   fs.writeFileSync(path.join(root,'linked.txt'),'hard link');
   fs.linkSync(path.join(root,'linked.txt'),path.join(root,'alias.txt'));
   if (process.platform !== 'win32') fs.symlinkSync('fixture.txt',path.join(root,'shortcut.txt'));

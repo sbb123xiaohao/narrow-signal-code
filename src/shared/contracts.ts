@@ -35,7 +35,9 @@ export interface ContextUsage {
   omittedTurns: number;
   omittedMessages: number;
 }
+export type MemoryExcerpt = {source:string; kind:'goal'|'request'|'constraint'|'failure'; text:string};
 export interface ContextBudget extends ContextUsage {
+  summary?: {tokens:number; items:MemoryExcerpt[]};
   model: string;
   window: number;
   inputLimit: number;
@@ -157,12 +159,25 @@ export function skillFitsMode(skill: SkillSummary, mode: Mode) {
   return !skill.modes || skill.modes.includes(mode);
 }
 export interface DraftPlan { id: string; tasks: string[]; status: 'pending' | 'accepted' | 'rejected' }
+export type InvestigationEvidence={path:string;start:number;end:number;digest:string;text:string;clipped:boolean};
+export type Investigation={id:string;child:string;status:'running'|'done'|'failed'|'cancelled';started:number;finished?:number;
+  question:string;evidence:InvestigationEvidence[];error?:string;result?:string;input?:number;output?:number;cost?:number;model?:string};
+export type AgentLimit = {steps:number; tokens:number; usd:number};
+export type AgentInput = {id:string; run:string|null; kind:'steer'|'queue'; text:string; created:number};
+export type AgentRun = {
+  id:string; goal:string; status:string; limit:AgentLimit; steps:number;
+  tokens:number; usd:number; unknownTokens:boolean; unknownCost:boolean;
+};
+export type AgentControl = {readOnly:boolean; limit:AgentLimit; inputs:AgentInput[]; run?:AgentRun};
 export interface SessionView {
+  control?: AgentControl;
+  fork?: {parent:string|null;message:string};
   session: Session; messages: ChatMessage[]; tasks: Task[]; edits: Edit[]; plans: DraftPlan[]; pluginCalls: PluginCall[];
   taskRuns: TaskRun[];
+  jobs?:{id:string;status:string;error:string|null;started:number;finished:number|null}[];
   agent?: {
     message:string; step:number; changed:boolean;
-    checks:{id:string; command:string; status:'passed'|'failed'|'unverified'; outdated:boolean}[];
+    checks:{id:string; command:string; status:'passed'|'failed'|'unverified'|'partial'|'timeout'|'cancelled'; outdated:boolean; incomplete?:boolean}[];
     resume?:{mode:Mode; ready:boolean; lastApproval?:string; taskId?:string; restrictedCommands:boolean;
       files:string[]; pluginIds:string[]; webSearch:boolean; workChecks:boolean};
   };

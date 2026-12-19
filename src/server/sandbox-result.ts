@@ -1,6 +1,6 @@
 import { Parser } from 'tar/parse';
 import { Problem } from '../shared/contracts.js';
-import { FILE_LIMIT, isWorkspacePath } from './files.js';
+import { INSPECTION_LIMIT, isWorkspacePath } from './files.js';
 import { maxSnapshotEntries, type SandboxSnapshot } from './sandbox-files.js';
 
 function relativeName(name: string) {
@@ -50,7 +50,7 @@ export async function readSandboxSnapshot(archive: Buffer, textLimit: number) {
       if (entry.type === 'Directory') { entry.resume(); return; }
       if (entry.type === 'Link') links.add(relativeName(entry.linkpath));
       if (entry.type !== 'File' || !Number.isSafeInteger(entry.size) || entry.size < 0 ||
-          entry.size > FILE_LIMIT || bytes + entry.size > textLimit) {
+          entry.size > INSPECTION_LIMIT || bytes + entry.size > textLimit) {
         omitted = true;
         entry.resume();
         return;

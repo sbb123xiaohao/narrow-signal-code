@@ -41,7 +41,7 @@ export function createPreferenceFeatures({
         await settings('models', true);
         return;
       }
-      await settings(act === 'settings' ? 'general' : act === 'pref-tab' ? val : act);
+      await settings(act === 'settings' ? 'general' : act === 'pref-tab' ? val : act, false, el?.dataset.searchTarget);
       return;
     }
     if (act === 'intro-preview') {
@@ -263,10 +263,7 @@ export function createPreferenceFeatures({
       const existing = workspace().boot()?.settings.cloudConnections || [];
       const id = crypto.randomUUID();
       const next = [...existing, { id, name, endpoint, kind }];
-      await Promise.all([
-        api('settings', { cloudConnections: next, activeCloudId: id }, 'daily'),
-        api('settings', { cloudConnections: next, activeCloudId: id }, 'work'),
-      ]);
+      await api('settings', { cloudConnections: next, activeCloudId: id }, core);
       await load();
       if (el?.isConnected && modal.open) paintSettings();
       toast(t('saved'));
@@ -276,10 +273,7 @@ export function createPreferenceFeatures({
       const existing = workspace().boot()?.settings.cloudConnections || [];
       const next = existing.filter(c => c.id !== val);
       const activeCloudId = workspace().boot()?.settings.activeCloudId === val ? (next[0]?.id || '') : (workspace().boot()?.settings.activeCloudId || '');
-      await Promise.all([
-        api('settings', { cloudConnections: next, activeCloudId }, 'daily'),
-        api('settings', { cloudConnections: next, activeCloudId }, 'work'),
-      ]);
+      await api('settings', { cloudConnections: next, activeCloudId }, core);
       await load();
       if (el?.isConnected && modal.open) paintSettings();
       return;
@@ -312,19 +306,13 @@ export function createPreferenceFeatures({
     if (formId === 'general-form') {
       const cloudPatch = d.has('activeCloudId') ? { activeCloudId: d.get('activeCloudId') } : {};
       const trim = d.has('trim');
-      await Promise.all([
-        api('settings', { trim, ...cloudPatch }, 'daily'),
-        api(
-          'settings',
-          {
-            trim,
-            ...(d.has('wslDistro') ? { wslDistro: d.get('wslDistro') } : {}),
-            ...(d.has('sandboxMode') ? { sandboxMode: d.get('sandboxMode') } : {}),
-            ...cloudPatch,
-          },
-          'work',
-        ),
-      ]);
+      const sandbox = {
+        ...(d.has('wslDistro') ? { wslDistro: d.get('wslDistro') } : {}),
+        ...(d.has('sandboxMode') ? { sandboxMode: d.get('sandboxMode') } : {}),
+      };
+      const target=core;
+      await api('settings',{trim,...cloudPatch,...(target==='work'?sandbox:{})},target);
+      if (target==='daily' && Object.keys(sandbox).length) await api('settings',sandbox,'work');
       setLang(String(d.get('locale')));
       setPref('theme', String(d.get('theme')));
       for (const key of ['motion', 'sound']) setPref(key, d.has(key) ? 'on' : 'off');
@@ -385,25 +373,6 @@ export function createPreferenceFeatures({
       await settings('sync');
     }
   }
-
-  modal.addEventListener('input', event => {
-    const target = event.target;
-    if (!(target instanceof HTMLInputElement) || target.id !== 'preferences-search') return;
-    const query = target.value.trim().toLowerCase();
-    for (const tab of modal.querySelectorAll<HTMLButtonElement>('.preftab')) {
-      const text = (tab.textContent ?? '').toLowerCase();
-      tab.hidden = Boolean(query) && !text.includes(query);
-    }
-    for (const group of modal.querySelectorAll<HTMLElement>('[data-nav-group]')) {
-      let next = group.nextElementSibling;
-      let anyVisible = false;
-      while (next && !next.hasAttribute('data-nav-group')) {
-        if (next instanceof HTMLButtonElement && !next.hidden) { anyVisible = true; break; }
-        next = next.nextElementSibling;
-      }
-      group.hidden = !anyVisible;
-    }
-  });
 
   return { action, submit };
 }

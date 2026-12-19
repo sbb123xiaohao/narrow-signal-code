@@ -1,3 +1,4 @@
+import { currentRun,reviewedStep,runLimit } from './agent-controls.js';
 import { Problem, type SessionView } from '../shared/contracts.js';
 import type { Prompt } from './assistant.js';
 import type { Store } from './store.js';
@@ -19,33 +20,26 @@ function latestStep(store:Store, session:string) {
     SELECT id FROM messages WHERE session=? ORDER BY rowid DESC LIMIT 1)`).get(session) as Step|undefined;
 }
 
-export function reviewedStep(store:Store, message:string) {
-  const files=store.db.prepare('SELECT path,status,after FROM edits WHERE message=? ORDER BY rowid').all(message);
-  const calls=store.db.prepare('SELECT id,status,error FROM plugin_calls WHERE message=? ORDER BY rowid').all(message);
-  const pending=calls.filter(row=>row.status==='pending'||row.status==='running');
-  const stopped=files.some(row=>row.status==='rejected'||row.status==='undone') ||
-    calls.some(row=>row.status==='rejected'||(row.status==='failed' && row.error!=='isolated_exit'));
-  const waiting=files.some(row=>row.status==='pending');
-  return {files,stopped,ready:!stopped && !waiting && !pending.length,
-    lastApproval:!stopped && !waiting && pending.length===1 ? String(pending[0].id) : undefined};
-}
-
 export function agentView(store:Store, session:string):SessionView['agent'] {
   const row=latestStep(store,session);
   if (!row) return;
   const checkpoint:Checkpoint|undefined=row.context ? JSON.parse(row.context) : undefined;
   const reviewed=reviewedStep(store,row.message);
   const task=checkpoint?.prompt.taskId;
-  const active=checkpoint && (!task || store.db.prepare("SELECT 1 FROM task_runs WHERE id=? AND task=? AND status='review'").get(row.message,task));
+  const run=currentRun(store,session,row.run);
+  const active=checkpoint && (!run || !runLimit(run)) && (!task || store.db.prepare("SELECT 1 FROM task_runs WHERE id=? AND task=? AND status='review'").get(row.message,task));
   const checks:Check[]=[];
   const changed=store.db.prepare(`SELECT max(CASE WHEN e.status='undone' THEN ? ELSE s.step END) AS latest FROM edits e JOIN agent_steps s ON s.message=e.message
     WHERE s.run=? AND e.status IN ('applied','undone')`).get(row.step,row.run)?.latest;
-  for (const item of store.db.prepare(`SELECT c.id,c.args,c.status,c.error,s.step FROM plugin_calls c JOIN agent_steps s ON s.message=c.message
+  for (const item of store.db.prepare(`SELECT c.id,c.args,c.status,c.error,c.output,s.step FROM plugin_calls c JOIN agent_steps s ON s.message=c.message
     WHERE s.run=? AND c.plugin=? ORDER BY s.step,c.rowid`).all(row.run,workCommands.manifest.id)) {
     const args=JSON.parse(String(item.args));
     if (args.verify!==true) continue;
-    checks.push({id:String(item.id),command:args.program+' '+JSON.stringify(args.argv),
-      status:item.status==='done' && !item.error ? 'passed' : item.error==='isolated_exit' ? 'failed' : 'unverified',
+    const output=item.output ? JSON.parse(String(item.output)) : undefined;
+    const incomplete=Boolean(output?.projectFilesOmitted || output?.changesOmitted);
+    checks.push({incomplete,id:String(item.id),command:args.program+' '+JSON.stringify(args.argv),
+      status:item.status==='done' && !item.error ? (incomplete ? 'partial' : 'passed') : item.error==='isolated_exit' ? 'failed'
+        : item.error==='isolated_timeout' ? 'timeout' : ['tool_cancelled','tool_interrupted'].includes(String(item.error)) ? 'cancelled' : 'unverified',
       outdated:changed!==null && Number(changed)>=Number(item.step)});
   }
   return {message:row.message,step:row.step+1,checks,changed:changed!==null,

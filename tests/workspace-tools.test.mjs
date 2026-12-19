@@ -38,8 +38,15 @@ test('project explorer provides indexed navigation, line ranges, outline, lexica
 test('project explorer limits inputs and never searches hidden paths, links, binary or oversized files', async t => {
   const {root,run,put} = project(t);
   put('.env','sensitive'); put('credentials.json','sensitive');
-  put('binary.bin','sensitive\0'); put('huge.txt','sensitive'.repeat(16000));
+  put('binary.bin','sensitive\0'); put('huge.txt','sensitive'.repeat(250000));
   if (process.platform !== 'win32') fs.symlinkSync('.env', path.join(root,'public.txt'));
+  else {
+    const secret=path.join(root,'.private');
+    fs.mkdirSync(secret);
+    put('.private/secret.txt','sensitive');
+    fs.symlinkSync(secret,path.join(root,'linked'),'junction');
+    await assert.rejects(run('read-lines',{path:'linked/secret.txt'}));
+  }
   for (const name of ['../file','/etc/test','C:/abc','src/.env','.env','credentials.json','src\\one.ts']) {
     assert.equal(workspaceTarget('read-lines',{path:name}), undefined);
   }
@@ -91,4 +98,46 @@ test('workspace manifests use host-defined schemas and reject chat, scripts and 
   for (const extra of [{code:'return 1'},{workspace:'delete'},{files:'selected'},{runtime:'node'},{mcp:{}}]) {
     assert.throws(()=>manifest({...sample,tools:[{...sample.tools[0],...extra}]}));
   }
+});
+
+test('exploration goes past the bounded overview, including large UTF-8 lines, search and safe snapshots', async t => {
+  const {root,run,put}=project(t);
+  const {populateProject}=await import('../dist/server/sandbox-files.js');
+  const {scan}=await import('../dist/server/files.js');
+  for(let i=0;i<1810;i++) put('src/f'+i+'.ts','export {};');
+  put('zzz.ts','长'.repeat(160000)+'\nconst afterLimit = true;\n');
+  assert.equal(scan(root).truncated,true);
+  assert.deepEqual((await run('find-files',{pattern:'zzz.ts'})).results.map(x=>x.path),['zzz.ts']);
+  const hit=await run('search-text',{query:'afterLimit'});
+  assert.equal(hit.results[0].path,'zzz.ts');
+  assert.equal(hit.indexTruncated,false);
+  const page=await run('read-lines',{path:'zzz.ts',start:2,end:2});
+  assert.equal(page.results[0].text,'const afterLimit = true;');
+  assert.equal(page.version,undefined,'inspection must not authorize a full edit of a large file');
+  const snap=populateProject(root);
+  assert.ok(snap.originals.has('zzz.ts'));
+  assert.equal(snap.omitted,false);
+  put('oversize.txt','a'.repeat(2*1024*1024+1));
+  assert.equal((await run('search-text',{query:'none',pattern:'*.txt'})).skippedByReason.oversized,1);
+  assert.equal(populateProject(root).coverage.exclusions.oversized,1);
+});
+
+test('language navigation uses the selected symbol, follows imports, labels fallbacks and ignores comments',async t=>{
+  const {run,put}=project(t);
+  for(const file of ['a','b'])put(file+'.ts','export function start() {}\nstart();\n// start\n');
+  put('use.ts',"import {start} from './a';\nstart();\n");
+  const args={path:'a.ts',line:2,column:2,action:'references'};
+  const refs=await run('navigate-code',args);
+  assert.equal(refs.navigation.method,'typescript');
+  assert.deepEqual(refs.results.map(x=>x.path+':'+x.line).sort(),['a.ts:1','a.ts:2','use.ts:1','use.ts:2']);
+  const definition=await run('navigate-code',{...args,path:'use.ts',action:'definition'});
+  assert.equal(definition.results[0].path,'a.ts');
+  const hover=await run('navigate-code',{...args,action:'hover'});
+  assert.match(hover.results[0].text,/function start/);
+  put('c.py','def start(): pass\n');
+  const fallback=await run('navigate-code',{...args,path:'c.py',line:1,column:6});
+  assert.equal(fallback.navigation.method,'lexical');
+  assert.equal(fallback.navigation.reason,'unsupported_language');
+  await assert.rejects(run('navigate-code',{...args,column:30}));
+  await assert.rejects(run('navigate-code',{...args,path:'.env'}));
 });

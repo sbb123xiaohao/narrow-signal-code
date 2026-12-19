@@ -33,7 +33,9 @@ export async function showContextBudget(request: () => unknown) {
       <dl class="budget-parts">${metric('budgetDraft', parts.draft)}${metric('budgetInstructions', parts.instructions)}
         ${parts.files ? metric('budgetFiles', parts.files) : ''}${parts.attachments ? metric('budgetAttachments', parts.attachments) : ''}
         ${metric('budgetHistory', parts.history)}${budget.omittedMessages ? metric('budgetKeptHistory', parts.retainedHistory) : ''}</dl>
-      ${budget.omittedMessages ? '<p class="budget-status" id="budget-omissions">' + E(omitted(budget)) + '</p>' : ''}${settings()}`;
+      ${budget.omittedMessages ? '<p class="budget-status" id="budget-omissions">' + E(omitted(budget)) + '</p>' : ''}${budget.summary ?
+        '<details class="context-memory"><summary>' + E(t('memoryExcerpts')) + ' · ≈' + count(budget.summary.tokens) + '</summary>' +
+        budget.summary.items.map(item=>'<p><code>'+E(item.kind+' · '+item.source)+'</code></p><pre class="attachment-preview">'+E(item.text)+'</pre>').join('') + '</details>' : ''}${settings()}`;
   } catch (error) {
     if (panel.isConnected && modal.open) {
       panel.innerHTML = '<p class="budget-status" role="status">' + E(error instanceof Error ? error.message : t('error')) + '</p>' + settings();

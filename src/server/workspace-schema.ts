@@ -1,7 +1,7 @@
 import type { DatabaseSync } from 'node:sqlite';
 import { prepareHistorySearch } from './history.js';
 
-export const workspaceSchemaVersion = 12;
+export const workspaceSchemaVersion = 13;
 
 // Databases created before versioning may contain any earlier additive schema.
 function legacySchema(db: DatabaseSync) {
@@ -231,6 +231,48 @@ const migrations: Record<number, (db: DatabaseSync) => void> = {
     UNIQUE(run,remote_id)
   );
   CREATE INDEX IF NOT EXISTS calls_by_status ON plugin_calls(session,mode,status)`),
+  13: db => db.exec(`CREATE TABLE IF NOT EXISTS command_transcripts (
+    request TEXT PRIMARY KEY REFERENCES plugin_calls(id) ON DELETE CASCADE, body TEXT NOT NULL
+  );
+  CREATE TABLE IF NOT EXISTS command_jobs (
+    request TEXT PRIMARY KEY REFERENCES plugin_calls(id) ON DELETE CASCADE, started INTEGER NOT NULL, finished INTEGER
+  );
+  CREATE TABLE IF NOT EXISTS agent_controls (
+    session TEXT PRIMARY KEY REFERENCES sessions(id) ON DELETE CASCADE, read_only INTEGER NOT NULL DEFAULT 0,
+    step_limit INTEGER NOT NULL DEFAULT 0, token_limit INTEGER NOT NULL DEFAULT 0, cost_limit REAL NOT NULL DEFAULT 0
+  );
+  CREATE TABLE IF NOT EXISTS agent_runs (
+    id TEXT PRIMARY KEY, session TEXT NOT NULL REFERENCES sessions(id) ON DELETE CASCADE,
+    goal TEXT NOT NULL, status TEXT NOT NULL, step_limit INTEGER NOT NULL, token_limit INTEGER NOT NULL, cost_limit REAL NOT NULL,
+    started INTEGER NOT NULL, updated INTEGER NOT NULL
+  );
+  CREATE INDEX IF NOT EXISTS agent_runs_by_session ON agent_runs(session,started);
+  CREATE TABLE IF NOT EXISTS agent_inputs (
+    id TEXT PRIMARY KEY, session TEXT NOT NULL REFERENCES sessions(id) ON DELETE CASCADE,
+    run TEXT, kind TEXT NOT NULL, text TEXT NOT NULL, created INTEGER NOT NULL
+  );
+  CREATE INDEX IF NOT EXISTS agent_inputs_by_session ON agent_inputs(session);
+  CREATE TABLE IF NOT EXISTS session_forks (
+    session TEXT PRIMARY KEY REFERENCES sessions(id) ON DELETE CASCADE,
+    parent TEXT REFERENCES sessions(id) ON DELETE SET NULL, message TEXT NOT NULL
+  );
+  CREATE TABLE IF NOT EXISTS investigations (
+    id TEXT PRIMARY KEY, session TEXT NOT NULL REFERENCES sessions(id) ON DELETE CASCADE,
+    child TEXT UNIQUE NOT NULL REFERENCES sessions(id) ON DELETE CASCADE, question TEXT NOT NULL,
+    evidence TEXT NOT NULL, status TEXT NOT NULL, started INTEGER NOT NULL, finished INTEGER, error TEXT,
+    message TEXT REFERENCES messages(id) ON DELETE SET NULL
+  );
+  CREATE INDEX IF NOT EXISTS investigations_in_session ON investigations(session,status);
+  CREATE TABLE IF NOT EXISTS hook_events (
+    project TEXT NOT NULL REFERENCES projects(id) ON DELETE CASCADE, session TEXT REFERENCES sessions(id) ON DELETE CASCADE,
+    created INTEGER NOT NULL, provider TEXT NOT NULL, event TEXT NOT NULL, decision TEXT NOT NULL, note TEXT
+  );
+  CREATE INDEX IF NOT EXISTS hooks_in_project ON hook_events(project);
+  CREATE TABLE IF NOT EXISTS managed_worktrees (
+    id TEXT PRIMARY KEY, project TEXT NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
+    root TEXT UNIQUE NOT NULL, branch TEXT NOT NULL, base TEXT NOT NULL, parent_branch TEXT NOT NULL, git_dir TEXT NOT NULL
+  );
+  `),
 };
 
 export function workspaceSchema(db: DatabaseSync): number {

@@ -1,10 +1,11 @@
+import {runSummary} from './agent-panel.js';
 import { ComponentWidget, useComponentStyle } from './component-widgets.js';
-import { For, Show } from 'solid-js';
-import { BarChart3, Check, Copy, FileCode2, ListTodo, Puzzle, ShieldCheck } from 'lucide-solid';
+import { For, Show, createSignal } from 'solid-js';
+import { GitFork,BarChart3, Check, Copy, FileCode2, ListTodo, Puzzle, ShieldCheck } from 'lucide-solid';
 import type { SessionView } from '../shared/contracts.js';
 import { workspaceToolSource, type PluginCall } from '../shared/plugins.js';
 import type { ApprovalMode } from '../shared/permissions.js';
-import { markdown } from '../web/ui.js';
+import { api,markdown } from '../web/ui.js';
 import { taskReview } from '../web/tasks.js';
 import { sandboxBackendLabel } from '../web/sandbox-labels.js';
 import { messageMetrics } from './message-metrics.js';
@@ -25,8 +26,10 @@ interface MessageProps {
   openModels(): void;
   scrollRef(element: HTMLDivElement): void;
   openReview(): void;
+  fork(message:string):void;
+  selectSession(id:string):void;
   decidePlan(id: string, accept: boolean): Promise<void>;
-  decidePluginCall(call: PluginCall, action: 'approve' | 'reject' | 'once' | 'session' | 'always' | 'deny', resume?:boolean): Promise<void>;
+  decidePluginCall(call: PluginCall, action: 'approve' | 'reject' | 'once' | 'session' | 'always' | 'deny' | 'background', resume?:boolean): Promise<void>;
   resume(message:string):void;
   addReadTarget(call:PluginCall):void;
   readTargets:Map<string,string>;
@@ -35,6 +38,47 @@ interface MessageProps {
   notify(message: string): void;
   say(key: string): string;
   tr(key: string, fallback: string): string;
+}
+
+function CommandCoverage(props:{call:PluginCall}){
+  const result=()=>{
+    try {return props.call.output?JSON.parse(props.call.output):undefined;} catch {return undefined;}
+  };
+  const coverage=()=>result()?.coverage;
+  return <>
+    <Show when={props.call.sandboxBackend}>{backend=>
+      <small>{sandboxBackendLabel(backend())} · {t('commandOffline')}{result()?.durationMs!=null?' · '+result().durationMs+' ms':''}</small>}</Show>
+    <Show when={coverage()}>{summary=><details>
+      <summary>{t('commandSnapshot')} · {summary().files} {t('files')} · {Math.ceil(summary().bytes/1024)} KiB
+        {result().projectFilesOmitted?' · '+t('commandMissing'):''}</summary>
+      <For each={Object.entries(summary().exclusions??{}).filter(([,count])=>Boolean(count))}>{([key,value])=>
+        <small>{t('snapshot.'+key)} {value===true?'':String(value)} </small>}</For>
+      <small>{t('commandExcluded')}</small>
+    </details>}</Show>
+  </>;
+}
+
+function CommandLog(props:{call:PluginCall;session:string;notify:(message:string)=>void}){
+  type Page={text:string;next?:string;omittedBytes:number;stream:string};
+  const [page,setPage]=createSignal<Page>(),[loading,setLoading]=createSignal(false);
+  const show=async(stream:string,cursor?:string)=>{
+    if (loading()) return;
+    setLoading(true);
+    try { setPage(await api<Page>('command/log',{session:props.session,mode:props.call.mode,id:props.call.id,stream,cursor})); }
+    catch(e) { props.notify((e as Error).message); }
+    finally { setLoading(false); }
+  };
+  return <details><summary>{t('logPages')}</summary>
+    <div class="review-actions">
+      <For each={['stdout','stderr']}>{stream=>
+        <button class="button quiet compact" disabled={loading()} onClick={()=>void show(stream)}>{stream}</button>}
+      </For>
+      <Show when={page()?.next}><button class="button quiet compact" disabled={loading()} onClick={()=>void show(page()!.stream,page()!.next)}>{t('nextPageLog')}</button></Show>
+    </div>
+    <Show when={page()}>{p=><>
+      <small>{p().stream} · {t('logOmitted')} {p().omittedBytes}</small>
+      <pre>{p().text||'∅'}</pre></>}</Show>
+  </details>;
 }
 
 export function ConversationMessages(props: MessageProps) {
@@ -141,6 +185,8 @@ export function ConversationMessages(props: MessageProps) {
                   </div>
                 </Show>
                 <div class="message-actions">
+                  <button class="icon-button" title={t('forkTurn')} aria-label={t('forkTurn')} disabled={busy()||Boolean(props.activeTool)}
+                    onClick={()=>props.fork(message.id)}><GitFork size={14} aria-hidden="true"/></button>
                   <button class="message-copy icon-button" title={tr('copy', '复制')} aria-label={tr('copy', '复制')}
                     onClick={() => copyMessage(message.text)}><Copy size={14} aria-hidden="true" /></button>
                   <Show when={message.role === 'assistant'}>
@@ -297,7 +343,7 @@ export function ConversationMessages(props: MessageProps) {
               </Show>
               <Show when={props.activeTool !== call.id} fallback={
                 <div class="review-actions">
-                  <span role="status">{tr('toolExecuting', '正在执行')}</span>
+                  <span role="status">{view()?.jobs?.some(j=>j.id===call.id && !j.finished) ? t('jobBusy') : tr('toolExecuting', '正在执行')}</span>
                   <button class="button quiet compact" onClick={() => void props.stopPluginCall(call.id)}>{tr('stop', '停止')}</button>
                 </div>
               }>
@@ -316,6 +362,9 @@ export function ConversationMessages(props: MessageProps) {
                 <Show when={view()?.agent?.resume?.lastApproval===call.id}>
                   <button class="button quiet compact" disabled={busy() || Boolean(props.activeTool)}
                     onClick={()=>void props.decidePluginCall(call,'once',true)}>{t('approveResume')}</button>
+                </Show>
+                <Show when={call.oneTimeOnly}>
+                  <button class="button quiet compact" disabled={busy() || Boolean(props.activeTool)} onClick={()=>void props.decidePluginCall(call,'background')}>{t('jobOnce')}</button>
                 </Show>
                 <button class="button primary compact" disabled={busy() || Boolean(props.activeTool)} onClick={() => void props.decidePluginCall(call, 'once')}>
                   <Check size={14} />
@@ -356,7 +405,11 @@ export function ConversationMessages(props: MessageProps) {
               </div>
               <Show when={call.toolExecutor}><small>{t('runtimeToolExecutor')} · {call.toolExecutor}</small></Show>
               <Show when={call.error}><p class="hint">{err(call.error!)}</p></Show>
+              <Show when={call.oneTimeOnly}><CommandCoverage call={call}/></Show>
               <Show when={call.output}><pre>{formatToolOutput(call.output!)}</pre></Show>
+              <Show when={call.oneTimeOnly && call.output?.includes('"log":{')}>
+                <CommandLog call={call} session={view()!.session.id} notify={props.notify} />
+              </Show>
               <Show when={readVersion(call)}>{version=>
                 <div class="read-target">
                   <button class="subtle-link" disabled={busy() || props.readTargets.get(String(call.args.path))===call.id}
@@ -376,6 +429,12 @@ export function ConversationMessages(props: MessageProps) {
           )}
         </For>
       </Show>
+      <Show when={view()?.fork?.parent}>{parent=>
+        <button class="subtle-link" disabled={busy()} onClick={()=>props.selectSession(parent())}>{t('forkParent')}</button>}
+      </Show>
+      <Show when={view()?.control?.run}>{run=>
+        <div class="agent-progress"><small role="status">{runSummary(run())}</small></div>
+      }</Show>
       <Show when={view()?.agent}>{agent=>
         <Show when={agent().changed || agent().checks.length || agent().resume?.ready}>
           <section class="agent-progress">

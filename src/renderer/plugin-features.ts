@@ -43,7 +43,7 @@ export function createPluginFeatures({
   async function action(act: string, val: string, el?: HTMLElement) {
     if (act === 'plugin-folders') { await showPluginFolders(); return; }
     if (act === 'plugin-folder-review') { reviewFolderPlugin(val); return; }
-    if (act.startsWith('mcp-')) { await mcpAction(act,val); return; }
+    if (act.startsWith('mcp-')) { await mcpAction(act,val,conversation.attachFiles); return; }
     if (act === 'plugin-list') {
       pluginManager();
       return;

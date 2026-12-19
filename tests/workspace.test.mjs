@@ -149,6 +149,48 @@ test('AGENTS.md follows the work project and selected file directories in contex
  assert.ok((await f.api('overview')).skills.some(skill=>skill.source==='.nuvora/skills/native/SKILL.md'));
 });
 
+test('MCP context uses only live, project-scoped catalog entries and supports servers without tools',async t=>{
+ const f=await fixture(t),daily=await f.daily();
+ const started=path.join(f.dir,'starts');
+ const config={id:'library',name:'Library',transport:'stdio',command:process.execPath,
+   args:[fileURLToPath(new URL('./mcp-server-fixture.mjs',import.meta.url)),started,'context-only'],cwd:f.root,env:{}};
+ const {servers:[{config:{revision}}]}=await f.api('mcp',{action:'save',config});
+ const ref={id:config.id,revision};
+ const catalog={...ref,action:'catalog'};
+ assert.equal((await f.raw('mcp',catalog)).status,409);
+ assert.deepEqual((await f.api('mcp',{...ref,action:'connect'})).tools,[]);
+ const {items}=await f.api('mcp',catalog);
+ assert.deepEqual(items.map(i=>i.name),['Guide','Binary','Page','Review']);
+ const preview=(index,...values)=>({...ref,action:'preview',key:items[index]?.key??'file:///unknown',values});
+ assert.equal((await daily.raw('mcp',preview(0))).status,409);
+ assert.equal((await f.raw('mcp',preview(-1))).status,409);
+ assert.equal((await f.api('mcp',preview(0))).text,'Read fixture://guide');
+ assert.equal((await f.raw('mcp',preview(1))).status,400);
+ assert.equal((await f.api('mcp',preview(2,'a b'))).text,'Read fixture://pages/a%20b');
+ assert.equal((await f.raw('mcp',preview(2,'big'))).status,502);
+ assert.equal((await f.raw('mcp',preview(3,''))).status,400);
+ assert.equal((await f.api('mcp',preview(3,'diff'))).text,'user: Review diff');
+ const {servers}=await f.api('mcp',{action:'save',config:{...config,id:'second',args:config.args.slice(0,1)}});
+ const second={id:'second',revision:servers.find(s=>s.config.id==='second').config.revision};
+ await f.api('mcp',{...second,action:'connect'});
+ const other=await f.api('mcp',{...second,action:'catalog'});
+ assert.equal((await f.raw('mcp',{...preview(0),...second})).status,409);
+ const reading=f.raw('mcp',preview(2,'wait'));
+ for(let i=0;i<200&&!fs.existsSync(started+'.reading');i++)await new Promise(resolve=>setTimeout(resolve,10));
+ assert.ok(fs.existsSync(started+'.reading'));
+ await f.api('mcp',{...ref,action:'disconnect'});
+ assert.equal((await reading).status,409);
+ assert.equal((await f.api('mcp',{...preview(0),...second,key:other.items[0].key})).text,'Read fixture://guide');
+ await f.api('mcp',{...second,action:'remove'});
+ assert.equal((await f.raw('mcp',{...second,action:'catalog'})).status,409);
+ assert.equal((await f.raw('mcp',preview(0))).status,409);
+ assert.equal(fs.readFileSync(started,'utf8'),'started\n');
+ await f.api('mcp',{...ref,action:'connect'});
+ assert.equal((await f.raw('mcp',preview(0))).status,409);
+ await f.api('mcp',{action:'save',config,revision});
+ assert.equal((await f.raw('mcp',catalog)).status,409);
+});
+
 test('stdio MCP joins plugin approval with nested arguments, errors, cancellation and config changes',async t=>{
  const f=await fixture(t),daily=await f.daily();
  const started=path.join(f.dir,'mcp-started');
@@ -3440,18 +3482,23 @@ test('default investigation stops at four requests, failure, denial and review',
   assert.equal((await lastCall()).decision,'auto_deny');
 });
 
-test('a large read stays available without a blind follow-up when its evidence cannot fit',async t=>{
+test('a large read is summarized with traceable evidence without losing the complete original',async t=>{
   for (const promptCache of [false,true]) {
     const fx=await fixture(t);
     fs.writeFileSync(path.join(fx.root,'long.txt'),'long source line '.repeat(500));
     const read=fenced('Read',{plugins:[{plugin:workspaceToolSource,tool:'read-lines',args:{path:'long.txt'}}]});
-    const {p,requests}=await setupModel(t,fx,[read]);
+    const {p,requests}=await setupModel(t,fx,[read,'Review based on a partial read']);
     await fx.api('settings',{provider:{...p,context:2048,promptCache},trim:true,approval:'full'});
     const events=await frames(await send(fx,'plan'));
     okEnd(events);
-    assert.equal(requests.length,1);
-    assert.equal(events.some(frame=>frame.event==='step'),false);
+    assert.equal(requests.length,2);
+    assert.equal(events.some(frame=>frame.event==='step'),true);
     const {pluginCalls}=await fx.api('session?id='+fx.sid);
+    const payload=JSON.stringify(requests[1]);
+    assert.match(payload,/Evidence excerpts/);
+    assert.match(payload,/long source line/);
+    assert.ok(payload.includes(pluginCalls[0].id));
+    assert.ok(payload.length<pluginCalls[0].output.length);
     assert.match(pluginCalls[0].output,/long source line/);
   }
 });
@@ -3806,4 +3853,303 @@ test('a valid streamed call is neither queued nor retried when the connection en
   assert.equal(requests,1);
   assert.equal((await view()).messages.length,0);
   assert.equal((await view()).pluginCalls.length,0);
+});
+
+test('explicit background approval, scoped paged evidence, incomplete checks and persistence',async t=>{
+  const fx=await fixture(t),session=fx.sid;
+  const sandbox=await enableRuntimePlugin(fx,'log-sandbox',{sandbox:{
+    description:'Write a long build log',code:'return {code:args.program==="fail"?1:0,stdout:"输出".repeat(6000)+" end",stderr:"stack:27"};'
+  }});
+  await fx.api('plugin/runtime',{selections:{sandbox}});
+  const command=program=>fenced('Verify',{plugins:[{plugin:'nuvora-restricted-command',tool:'run',args:{program,argv:[],verify:true}}]});
+  const replies=[command('fail'),command('pass')];
+  await setupModel(t,fx,replies);
+  const view=()=>fx.api('session?id='+session);
+  const run=async()=>{
+    okEnd(await frames(await send(fx,'build',{restrictedCommands:true})));
+    const id=(await view()).pluginCalls.at(-1).id;
+    assert.equal((await fx.raw('plugin/call',{session,id,background:true,action:'always'})).status,400);
+    assert.ok((await fx.api('plugin/call',{session,id,background:true,action:'once'})).background);
+    const [job]=await fx.api('command/jobs',{session,wait:id});
+    assert.equal(job.id,id);
+    assert.ok(job.finished>=job.started);
+    return id;
+  };
+  const id=await run();
+  const result=await view();
+  assert.equal(result.agent.checks[0].status,'failed');
+  const receipt=JSON.parse(result.pluginCalls[0].output);
+  assert.equal(receipt.log.omittedBytes,0);
+  assert.equal(receipt.stderr,'stack:27');
+  assert.ok(receipt.stdout.endsWith(' end'));
+  assert.ok(receipt.coverage.files>=4);
+  await fx.restart();
+  const query={session,id,mode:'build',stream:'stdout'};
+  const other=(await fx.api('session/new',{title:'isolated'})).id;
+  assert.equal((await fx.raw('command/log',{...query,session:other})).status,404);
+  assert.equal((await fx.raw('command/log',{...query,mode:'plan'})).status,404);
+  let cursor,all='';
+  do { const page=await fx.api('command/log',{...query,cursor});all+=page.text;cursor=page.next; } while(cursor);
+  assert.equal(all,'输出'.repeat(6000)+' end');
+  fs.writeFileSync(path.join(fx.root,'large.txt'),'x'.repeat(2200000));
+  await run();
+  assert.equal((await view()).agent.checks[0].status,'partial');
+  replies.push(fenced('Inspect',{plugins:[{plugin:workspaceToolSource,tool:'read-result',args:{id,stream:'stderr'}}]}));
+  okEnd(await frames(await send(fx,'build')));
+  const last=(await view()).pluginCalls.at(-1);
+  const checked=await fx.api('plugin/call',{session,id:last.id,action:'once'});
+  assert.equal(JSON.parse(checked.output).text,'stack:27');
+  await fx.api('session/clear',{session});
+  assert.equal((await fx.raw('command/log',query)).status,404);
+});
+
+async function delayedModel(t,fx,reply,followup='Investigated without writes'){
+  const ready=Promise.withResolvers(),finish=Promise.withResolvers(),requests=[];
+  const base=await endpoint(t,async(_req,res,body)=>{
+    requests.push(body);
+    if (requests.length===1) { ready.resolve(); await finish.promise; }
+    res.writeHead(200,{'Content-Type':'text/event-stream'});
+    res.end('data: '+JSON.stringify({choices:[{delta:{content:requests.length===1?reply:followup}}],usage:{prompt_tokens:120,completion_tokens:15}})+'\n\ndata: [DONE]\n\n');
+  });
+  const p={...defaults.providers[0],id:'slow',base:base+'/v1',name:'Slow',model:'slow-test',inputRate:2,outputRate:5};
+  await fx.api('settings',{active:p.id,provider:p,key:'offline-fixture'});
+  return {ready:ready.promise,finish:finish.resolve,requests};
+}
+
+test('live steer discards in-flight writes, isolates a queued turn and keeps read-only across restart',async t=>{
+  const fx=await fixture(t),session=fx.sid,id=randomUUID();
+  await fx.api('settings',{approval:'full'});
+  const file='unsafe.txt',edit=fenced('Proposed',{edits:[{path:file,content:'should never be written'}]});
+  const model=await delayedModel(t,fx,edit);
+  const pending=send(fx,'build',{id,text:'Review an implementation'});
+  await model.ready;
+  const control=(action,extra={})=>fx.api('agent/control',{session,run:id,action,...extra});
+  assert.equal((await control('status')).run.status,'running');
+  assert.equal((await fx.raw('agent/control',{session,run:randomUUID(),action:'steer',text:'stale'})).status,409);
+  await control('steer',{text:'只读，不再修改。检查边界'});
+  await control('configure',{readOnly:true});
+  assert.equal((await fx.raw('agent/control',{session,action:'configure',readOnly:false})).status,409);
+  await control('queue',{text:'Later: inspect clients'});
+  model.finish();
+  okEnd(await frames(await pending));
+  const view=()=>fx.api('session?id='+session);
+  const state=await view();
+  assert.equal(state.edits.length,0);
+  assert.equal(state.control.run.steps,2);
+  assert.equal(state.control.run.tokens,270);
+  assert.equal(state.control.run.status,'complete');
+  assert.equal(model.requests.length,2);
+  assert.match(JSON.stringify(model.requests[1]),/只读，不再修改/);
+  assert.doesNotMatch(JSON.stringify(model.requests[1]),/Later: inspect clients/);
+  assert.ok(state.messages.some(m=>m.role==='user' && m.text.includes('只读')));
+  assert.equal(state.control.inputs.length,1);
+  await fx.restart();
+  assert.equal((await view()).control.readOnly,true);
+  const [queued]=(await view()).control.inputs;
+  okEnd(await frames(await send(fx,'plan',{text:queued.text,queuedInput:queued.id})));
+  assert.equal((await view()).control.inputs.length,0);
+  assert.ok(!fs.existsSync(path.join(fx.root,file)));
+});
+
+test('locking a session revokes old approvals, refuses new edits, and is isolated by session and core',async t=>{
+  const fx=await fixture(t),session=fx.sid;
+  const edit=fenced('Request',{edits:[{path:'new.txt',content:'data'}]});
+  await setupModel(t,fx,[edit,edit]);
+  const view=()=>fx.api('session?id='+session);
+  okEnd(await frames(await send(fx,'build')));
+  const original=(await view()).edits[0];
+  assert.equal(original.status,'pending');
+  assert.equal((await view()).control.run.status,'review');
+  const lock=readOnly=>fx.api('agent/control',{session,action:'configure',readOnly});
+  await lock(true);
+  assert.equal((await view()).edits[0].status,'rejected');
+  assert.equal((await view()).control.run.status,'blocked');
+  assert.equal((await fx.raw('edit',{session,id:original.id,action:'apply'})).status,403);
+  await fx.api('settings',{approval:'full'});
+  okEnd(await frames(await send(fx,'build')));
+  assert.equal((await view()).control.run.status,'readOnly');
+  assert.equal((await view()).edits.length,1);
+  const other=await fx.api('session/new',{});
+  assert.equal((await fx.api('agent/control',{session:other.id,action:'status'})).readOnly,false);
+  const daily=await fx.daily();
+  assert.ok(!(await daily.raw('agent/control',{session:daily.sid,action:'configure',readOnly:true})).ok);
+  await lock(false);
+  assert.equal((await fx.raw('edit',{session,id:original.id,action:'apply'})).status,409);
+  assert.ok(!fs.existsSync(path.join(fx.root,'new.txt')));
+});
+
+test('run budgets stop subsequent calls and record the reason and actual usage',async t=>{
+  const fx=await fixture(t),session=fx.sid;
+  const read=fenced('Inspect',{plugins:[{plugin:workspaceToolSource,tool:'read-lines',args:{path:'README.md'}}]});
+  const {requests}=await setupModel(t,fx,Array(12).fill(read));
+  await fx.api('settings',{approval:'full'});
+  const configure=(limits)=>fx.api('agent/control',{session,action:'configure',readOnly:false,steps:6,usd:0,tokens:0,...limits});
+  for(const [limits,status,steps] of [[{tokens:140},'tokenBudget',2],[{usd:0.0001},'costBudget',1],[{steps:3},'stepBudget',3],[{steps:25},'stalled',4]]){
+    await configure(limits);
+    const before=requests.length;
+    okEnd(await frames(await send(fx,'plan')));
+    const {control}=await fx.api('session?id='+session);
+    assert.equal(control.run.status,status);
+    assert.equal(requests.length-before,steps);
+    assert.equal(control.run.steps,steps);
+    assert.equal(control.run.tokens,steps*132);
+    assert.ok(Math.abs(control.run.usd-steps*0.00015)<1e-9);
+  }
+  await assert.rejects(configure({steps:33}));
+});
+
+test('pause at a model boundary keeps prior evidence and resumes only on explicit request',async t=>{
+  const fx=await fixture(t),session=fx.sid,id=randomUUID();
+  await fx.api('settings',{approval:'full'});
+  const read=fenced('Inspect',{plugins:[{plugin:workspaceToolSource,tool:'read-lines',args:{path:'README.md'}}]});
+  const model=await delayedModel(t,fx,read);
+  const response=send(fx,'plan',{id});
+  await model.ready;
+  await fx.api('agent/control',{session,action:'pause',run:id});
+  model.finish();
+  okEnd(await frames(await response));
+  const state=await fx.api('session?id='+session);
+  assert.equal(state.control.run.status,'paused');
+  assert.equal(model.requests.length,1);
+  if(state.pluginCalls[0]?.status==='pending') await fx.api('plugin/call',{session,id:state.pluginCalls[0].id,action:'once'});
+  okEnd(await frames(await send(fx,'plan',{resumeMessage:id})));
+  assert.equal(model.requests.length,2);
+  assert.equal((await fx.api('session?id='+session)).control.run.status,'complete');
+});
+
+test('fork through a single turn retains exact attachments and origins, with no grant or tool state and no double billing',async t=>{
+  const fx=await fixture(t);
+  const proposal=fenced('Draft',{edits:[{path:'idea.txt',content:'proposal'}]});
+  await setupModel(t,fx,[proposal,'Later reply']);
+  const part={name:'evidence.txt',type:'text',data:'Original attachment'};
+  okEnd(await frames(await send(fx,'build',{attachments:[part]})));
+  okEnd(await frames(await send(fx,'plan',{text:'Later message'})));
+  const source=await fx.api('session?id='+fx.sid);
+  const before=(await fx.api('bootstrap')).usage;
+  const message=source.messages[1].id;
+  const {id}=await fx.api('session/fork',{session:fx.sid,title:'Alternate approach',message});
+  const fork=await fx.api('session?id='+id);
+  assert.equal(fork.messages.length,2);
+  assert.deepEqual(fork.fork,{parent:fx.sid,message});
+  assert.equal(fork.messages[1].origin,source.messages[1].id);
+  assert.notEqual(fork.messages[1].id,message);
+  assert.equal(fork.edits.length+fork.pluginCalls.length,0);
+  assert.deepEqual((await fx.api('bootstrap')).usage,before);
+  assert.equal((await fx.api('session/archive?format=json&id='+id)).messages[0].parts[0].data,part.data);
+  assert.equal((await fx.raw('session/fork',{session:id,message})).status,404);
+  await fx.api('session/clear',{session:fx.sid});
+  assert.equal((await fx.api('session?id='+id)).messages.length,2);
+});
+
+test('parallel read-only investigations isolate scope, trace costs and allow individual cancellation without executing a model edit',async t=>{
+  const fx=await fixture(t),session=fx.sid;
+  const report=fenced('See src/greeting.ts:1',{edits:[{path:'blocked.txt',content:'not allowed'}]});
+  const delayed=await delayedModel(t,fx,report,report);
+  const tasks=['src/greeting.ts','README.md'].map((file,i)=>({question:'Inspect '+i,files:[{path:file,start:1,end:1}]}));
+  const action=(name,fields={})=>fx.api('agent/investigate',{session,action:name,...fields});
+  await assert.rejects(action('start',{tasks}));
+  await assert.rejects(action('start',{confirm:true,tasks:[...tasks,{question:'Invalid',files:[{path:'../secret'}]}]}));
+  assert.equal((await action('list')).length,0);
+  const started=await action('start',{tasks,confirm:true});
+  assert.equal(started.length,2);
+  await delayed.ready;
+  for(let i=0;i<100 && delayed.requests.length<2;i++)await new Promise(r=>setTimeout(r,10));
+  assert.equal(delayed.requests.length,2);
+  const first=started.find(row=>JSON.stringify(delayed.requests[0]).includes(row.question));
+  const other=started.find(row=>row.id!==first.id);
+  assert.ok(first&&other);
+  const finished=(await action('wait',{id:other.id})).find(row=>row.id===other.id);
+  assert.equal(finished.status,'done');
+  assert.equal(finished.input,120);
+  assert.ok(finished.cost>0);
+  assert.equal(finished.evidence.length,1);
+  assert.equal(finished.evidence[0].end,1);
+  assert.ok(!JSON.stringify(delayed.requests[0]).includes(other.evidence[0].path));
+  assert.equal((await fx.raw('session/clear',{session})).status,409);
+  const outsider=(await fx.api('session/new',{})).id;
+  assert.equal((await fx.raw('agent/investigate',{session:outsider,action:'cancel',id:first.id})).status,404);
+  const cancelled=await action('cancel',{id:first.id});
+  delayed.finish();
+  assert.equal(cancelled.find(row=>row.id===first.id).status,'cancelled');
+  assert.equal((await fx.api('session?id='+session)).messages.length,0);
+  const child=await fx.api('session?id='+finished.child);
+  assert.equal(child.edits.length+child.pluginCalls.length,0);
+  assert.equal(child.control.readOnly,true);
+  assert.equal(child.messages.length,2);
+  assert.ok(!fs.existsSync(path.join(fx.root,'blocked.txt')));
+  await fx.restart();
+  assert.equal((await action('list')).length,2);
+});
+
+test('user-selected lifecycle hooks veto before writes, compose service dependencies and never grant approval',async t=>{
+  const fx=await fixture(t),session=fx.sid;
+  const sample=JSON.parse(fs.readFileSync(new URL('../docs/examples/agent-guards.json',import.meta.url)));
+  const hooks=await enableRuntimePlugin(fx,sample.id,sample.runtime,sample);
+  const checkService=await enableRuntimePlugin(fx,'read-guard',{'service:guard':{code:`
+    if(args.event==='tool.before' && args.tool==='read-lines') return {decision:'deny',note:'No read'};
+    return {};
+  `}});
+  const select=selections=>fx.api('plugin/runtime',{selections});
+  const events=()=>fx.api('agent/hooks',{session});
+  const view=()=>fx.api('session?id='+session);
+  const edit=fenced('Proposal',{edits:[{path:'generated/test.txt',content:'secret-file-body'}]});
+  const call=fenced('Read',{plugins:[{plugin:workspaceToolSource,tool:'read-lines',args:{path:'README.md'}}]});
+  await setupModel(t,fx,[edit,call,call,call]);
+  await select({hooks,'service:guard':checkService});
+  okEnd(await frames(await send(fx,'build',{text:'keep request private'})));
+  const proposed=(await view()).edits.at(-1);
+  assert.equal(proposed.status,'pending');
+  const apply={session,id:proposed.id,action:'apply'};
+  assert.equal((await fx.raw('edit',apply)).status,403);
+  assert.equal((await view()).edits.at(-1).status,'pending');
+  assert.ok(!fs.existsSync(path.join(fx.root,'generated/test.txt')));
+  await fx.api('settings',{approval:'full'});
+  okEnd(await frames(await send(fx,'plan')));
+  assert.equal((await view()).pluginCalls.at(-1).error,'hook_denied');
+  const rows=await events();
+  for (const event of ['run.before','run.after','model.before','model.after','edit.before','tool.before'])assert.ok(rows.some(row=>row.event===event),event);
+  assert.doesNotMatch(JSON.stringify(rows),/secret-file-body|keep request private/);
+  assert.ok(rows.some(row=>row.decision==='deny' && row.note==='No read'));
+  const broken=await enableRuntimePlugin(fx,'broken-guard',{hooks:{code:"return {decision:'allow',command:'invalid'};"}});
+  await select({hooks:broken});
+  assert.equal((await fx.raw('edit',apply)).status,422);
+  const observer=await enableRuntimePlugin(fx,'observer',{hooks:{code:"if(args.event.endsWith('.after')) throw Error('post'); return {};"}});
+  await select({hooks:observer});
+  await fx.api('edit',apply);
+  assert.equal(fs.readFileSync(path.join(fx.root,'generated/test.txt'),'utf8'),'secret-file-body');
+  assert.equal((await events())[0].decision,'error');
+  await fx.api('plugin',{action:'disable',...observer});
+  assert.equal((await fx.api('overview')).runtimePlugins.hooks,undefined);
+  const count=(await events()).length;
+  await fx.api('settings',{approval:'manual'});
+  okEnd(await frames(await send(fx,'plan')));
+  assert.equal((await events()).length,count);
+  assert.equal((await view()).pluginCalls.at(-1).status,'pending');
+  const id=(await view()).pluginCalls.at(-1).id;
+  await fx.api('plugin/call',{session,id,action:'once'});
+  assert.equal((await view()).control.run.status,'ready');
+});
+test('language service is independently replaceable and context ranking cannot fabricate remembered facts',async t=>{
+  const fx=await fixture(t),session=fx.sid;
+  const example=JSON.parse(fs.readFileSync(new URL('../docs/examples/agent-excerpts.json',import.meta.url)));
+  const sample=await enableRuntimePlugin(fx,example.id,example.runtime,example);
+  const target=path.join(fx.root,'src/greeting.ts');
+  fs.appendFileSync(target,'\n// '+'x'.repeat(220000));
+  const tool={plugin:workspaceToolSource,tool:'navigate-code',args:{action:'definition',path:'src/greeting.ts',line:1,column:17}};
+  const {p}=await setupModel(t,fx,[fenced('Lookup',{plugins:[tool]}),'x'.repeat(8000)]);
+  await fx.api('plugin/runtime',{selections:{language:sample,context:sample}});
+  okEnd(await frames(await send(fx,'plan',{text:'Keep initial target'})));
+  const [call]=(await fx.api('session?id='+session)).pluginCalls;
+  const checked=await fx.api('plugin/call',{session,id:call.id,action:'once'});
+  assert.equal(JSON.parse(checked.output).navigation.provider,example.name);
+  assert.match(JSON.parse(checked.output).results[0].excerpt,/function greet/);
+  okEnd(await frames(await send(fx,'plan',{text:'Long reply'})));
+  await fx.api('settings',{provider:{...p,context:2048},trim:true});
+  const preview=()=>fx.api('prompt/context',{session,mode:'plan',text:'Now'});
+  assert.deepEqual((await preview()).summary.items.map(item=>item.text),['Keep initial target']);
+  const bad=await enableRuntimePlugin(fx,'bad-rank',{context:{code:"return ['invented'];"}});
+  await fx.api('plugin/runtime',{selections:{context:bad}});
+  await assert.rejects(preview(),/runtime_failed/);
+  await fx.api('plugin/runtime',{selections:{context:null,language:null}});
+  assert.ok((await preview()).summary.items.length>1);
 });

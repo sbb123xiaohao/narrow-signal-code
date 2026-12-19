@@ -15,7 +15,23 @@ for await (const line of readline.createInterface({ input: process.stdin })) {
   const request = JSON.parse(line);
   if (request.id === undefined) continue;
   let result;
-  if (request.method === 'initialize') result = { protocolVersion: '2025-11-25', serverInfo: { name: 'fixture', version: '1.0.0' }, capabilities: { tools: {} } };
+  if (request.method === 'initialize') result = { protocolVersion: '2025-11-25', serverInfo: { name: 'fixture', version: '1.0.0' }, capabilities: {
+    ...(process.argv[3] === 'context-only' ? {} : { tools: {} }), resources: {}, prompts: {} } };
+  if (request.method === 'resources/list') result = request.params?.cursor === 'two'
+    ? { resources: [{ name: 'Binary', uri: 'fixture://binary' }] }
+    : { resources: [{ name: 'Guide', uri: 'fixture://guide' }], nextCursor: 'two' };
+  if (request.method === 'resources/templates/list') result = { resourceTemplates: [{ name: 'Page', uriTemplate: 'fixture://pages/{id}' }] };
+  if (request.method === 'resources/read') {
+    const { uri } = request.params;
+    if (uri === 'fixture://pages/wait' && process.argv[2]) {
+      fs.writeFileSync(process.argv[2]+'.reading','waiting');
+      continue;
+    }
+    result = { contents: [uri === 'fixture://binary' ? { uri, blob: 'AA==' } : { uri, text: 'Read ' + uri }] };
+    if (uri === 'fixture://pages/big') result.contents[0].text = 'x'.repeat(131073);
+  }
+  if (request.method === 'prompts/list') result = { prompts: [{ name: 'Review', arguments: [{ name: 'topic', required: true }] }] };
+  if (request.method === 'prompts/get') result = { messages: [{ role: 'user', content: { type: 'text', text: 'Review ' + request.params.arguments.topic } }] };
   if (request.method === 'tools/list') result = { tools };
   if (request.method === 'tools/call') {
     if (request.params.name === 'wait') continue;

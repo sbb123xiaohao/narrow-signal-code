@@ -1,0 +1,20 @@
+{
+  "format": "nuvora-plugin-v2",
+  "id": "agent-excerpts",
+  "name": "Source excerpts · 原文摘录",
+  "version": "1.0.0",
+  "description": "导览仅显示所选行附近的原文。压缩时优先保留目标与约束。Show the selected line and retain goals and constraints.",
+  "modes": [
+    "plan",
+    "build"
+  ],
+  "tools": [],
+  "runtime": {
+    "language": {
+      "code": "const line = args.source.split(/\\r\\n?|\\n/)[args.line - 1];\nif (line === undefined) return {results:[]};\nconst start = Math.max(0, args.column - 61);\nreturn {results:[{path:args.path, line:args.line, column:start + 1, excerpt:line.slice(start,start + 160)}]};"
+    },
+    "context": {
+      "code": "return args.candidates.flatMap((item, index) => ['goal', 'constraint'].includes(item.kind) ? [index] : []);"
+    }
+  }
+}

@@ -36,7 +36,8 @@
 !macro InstallAppLink link
   !insertmacro RemoveOwnedLink "${link}"
   ${IfNot} ${FileExists} "${link}"
-    CreateShortcut "${link}" "$INSTDIR\${APP_EXE}" "" "$INSTDIR\${SHORTCUT_ICON}" 0 SW_SHOWNORMAL "" "${PRODUCT}"
+    # The Windows packager verifies the first EXE icon group against static/icon.ico.
+    CreateShortcut "${link}" "$INSTDIR\${APP_EXE}" "" "$INSTDIR\${APP_EXE}" 0 SW_SHOWNORMAL "" "${PRODUCT}"
     System::Call 'shell32::SHGetPropertyStoreFromParsingName(w "${link}", p 0, i 2, g "${IID_IPropertyStore}", *p.r0)i.r1'
     ${If} $1 = 0
       System::Call '*${SYSSTRUCT_PROPERTYKEY}(${PKEY_AppUserModel_ID})p.r2'
@@ -58,6 +59,8 @@
       System::Free $3
       ${IUnknown::Release} $0 ""
     ${EndIf}
+    # Announce the new link after both identity properties have been committed.
+    System::Call 'shell32::SHChangeNotify(i 2, i 5, w "${link}", p 0)'
     System::Call 'shell32::SHChangeNotify(i 0x2000, i 5, w "${link}", p 0)'
   ${Else}
     StrCpy $1 1

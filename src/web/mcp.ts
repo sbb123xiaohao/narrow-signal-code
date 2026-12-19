@@ -1,3 +1,4 @@
+import { browseContext } from './mcp-context.js';
 import { t, err } from './i18n.js';
 import { api, btn, E, modal, opts, toast } from './ui.js';
 import { getOver, getProject, workspace } from './state.js';
@@ -24,7 +25,7 @@ function paint() {
       '</span></div><p class="plugin-meta">' + E(server.config.transport === 'http' ? server.config.url : server.config.command) +
       '</p><div class="actions">' + btn('mcp-edit', t('pluginEdit'), '', 'btn', server.config.id) +
       btn('mcp-connect', t('mcpConnect'), '', 'btn', server.config.id) +
-      (server.connected ? btn('mcp-disconnect', t('mcpDisconnect'), '', 'btn', server.config.id) : '') +
+      (server.connected ? btn('mcp-browse', t('mcpBrowse'), '', 'btn', server.config.id) + btn('mcp-disconnect', t('mcpDisconnect'), '', 'btn', server.config.id) : '') +
       btn('mcp-remove', t('remove'), '', 'btn danger', server.config.id) + '</div></article>').join('') + '</div>' +
     '<div class="actions">' + btn('mcp-new', t('mcpAdd'), 'plus', 'btn') + '</div>' +
     '<form id="mcp-config">' +
@@ -73,11 +74,12 @@ export async function mcpManager() {
   paint();
 }
 
-export async function mcpAction(action: string, id: string) {
+export async function mcpAction(action: string, id: string, attach: (files: File[]) => Promise<boolean>) {
   if (action === 'mcp-list') { await mcpManager(); return; }
   if (action === 'mcp-new') { selected = ''; tools = []; paint(); return; }
   const server = servers.find(server => server.config.id === id);
   if (!server) throw Error(err('mcp_missing'));
+  if (action === 'mcp-browse') { await browseContext(server.config, attach); return; }
   selected = id;
   tools = [];
   if (action === 'mcp-edit') { paint(); return; }

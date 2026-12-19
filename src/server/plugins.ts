@@ -5,7 +5,10 @@ import { readTitlebar } from '../shared/titlebar.js';
 import { readCustomization } from '../shared/customization.js';
 import { createHash, randomUUID } from 'node:crypto';
 import { Problem, callsPerReplyLimit, nonempty, str } from '../shared/contracts.js';
-import { projectTools, runWorkspaceTool, workspaceTarget, workspaceTool } from './workspace-tools.js';
+import { beforeHook } from './agent-hooks.js';
+import { isReadOnly } from './agent-controls.js';
+import { resultPage } from './command-output.js';
+import { projectTools, readInspection, runWorkspaceTool, workspaceTarget, workspaceTool } from './workspace-tools.js';
 import { workspaceOperations, type WorkspaceOperation, pluginIdPattern as pluginId, pluginManifestLimit, pluginModes, pluginPermissions, pluginRuntimes, pluginSelectionLimit } from '../shared/plugins.js';
 import type { PluginFormat, PluginPermission, PluginRuntime } from '../shared/plugins.js';
 import type { Core, Mode, Project } from '../shared/contracts.js';
@@ -280,6 +283,10 @@ function lowRiskCommand(args: PluginArguments, backend: SandboxBackend) {
 // Resolve the same target at proposal and execution time. Restricted commands
 // have their own sandbox binding and cannot be rerouted as regular tools.
 function toolExecutor(store: Store, project: string, source: ToolSource, tool: PluginTool) {
+  if (tool.files === 'workspace' && tool.workspace === 'navigate-code') {
+    const language = chosenRuntime(store, project, 'language');
+    if (language) return { ...language, target: 'language' as const };
+  }
   const runner = chosenRuntime(store, project, 'tools');
   if (!runner) return;
   const target: ToolTarget = source === checkTools ? 'checks' : source === searchTools ? 'search' :
@@ -609,6 +616,7 @@ export class Plugins {
     if (command && (decision !== 'once' || this.permissions.core !== 'work')) {
       throw new Problem(403, 'command_approval_required');
     }
+    let finish:ReturnType<typeof beforeHook>|undefined;
     let grantScope: 'session' | 'always' | null = null;
     try {
       const engine = command ? undefined : await prepareEngine();
@@ -622,6 +630,8 @@ export class Plugins {
       if (!latest) throw new Problem(404, 'missing');
       if (latest.status !== 'pending') return readCall(latest);
       if (signal?.aborted) return readCall(latest);
+      if (isReadOnly(this.store,session) && (host!==projectTools || row.runner_revision || tool.files!=='workspace'))
+        throw new Problem(403,'agent_readonly');
       const config = tool.openClaw ? this.gateway.get(project.id) : null;
       if (tool.openClaw && (!config || config.revision !== row.gateway_revision)) throw new Problem(409, 'plugin_changed');
       const mcpServer = tool.mcp ? this.mcp.get(project.id, tool.mcp.server) : undefined;
@@ -648,6 +658,11 @@ export class Plugins {
       if (!argumentsFor(tool,args,command)) throw new Problem(400, tool.mcp ? 'mcp_arguments' : 'invalid_input');
       if (tool.files === 'workspace' && (this.permissions.core !== 'work' || row.mode === 'chat' ||
           workspaceTarget(tool.workspace, args) !== row.gateway_target)) throw new Problem(409, 'plugin_changed');
+      if (this.permissions.core==='work') finish=beforeHook(this.store,project.id,'tool',{
+        session,mode:row.mode,plugin:row.plugin,tool:row.tool,automatic:auto,
+        paths:tool.files==='workspace'?[args.path,args.other].filter((value):value is string=>typeof value==='string'):values.map(value=>value.path),
+        ...(command?{program:String(args.program),verify:args.verify===true}:{}),
+      });
       if (!this.store.db.prepare("UPDATE plugin_calls SET status='running' WHERE id=? AND status='pending'").run(id).changes) {
         const claimed = load();
         if (!claimed) throw new Problem(404, 'missing');
@@ -655,15 +670,17 @@ export class Plugins {
       }
       row.status = 'running';
       if (command) {
+        const started=performance.now();
         const autoApply = this.store.settings().approval !== 'manual';
         const completed = await runProjectCommand(this.store, project, args, signal, row.revision,
-          () => auto ? permission().decision === 'allow' : permission().decision !== 'deny');
+          () => !isReadOnly(this.store,session) && (auto ? permission().decision === 'allow' : permission().decision !== 'deny'));
         if (signal?.aborted) throw new Problem(409, 'tool_cancelled');
+        if (isReadOnly(this.store,session)) throw new Problem(403,'agent_readonly');
         row.status = completed.output.code === 0 ? 'done' : 'failed';
         row.error = completed.output.code === 0 ? null : 'isolated_exit';
         const {output, editIds} = this.store.tx(() => {
           const result = recordCommandResult(this.store, project, session, row.message, id, completed);
-          row.output = JSON.stringify(result.output);
+          row.output = JSON.stringify({...result.output,backend:command,durationMs:Math.round(performance.now()-started)});
           save();
           audit(auto ? 'auto_allow' : 'once');
           return result;
@@ -679,7 +696,14 @@ export class Plugins {
         }
         return readCall(row);
       }
-      if (runner) {
+      if (runner?.target === 'language') {
+        const path = String(args.path);
+        const source = readInspection(project.root, path);
+        const result = runner.invoke({ ...args, source }, 16_384);
+        if (!object(result) || !Array.isArray(result.results) || result.results.length > 64)
+          throw new Problem(422, 'runtime_failed', 'language');
+        row.output = JSON.stringify({ ...result, request: args, navigation:{method:'plugin', provider:runner.name} });
+      } else if (runner) {
         row.output = runTool(engine!, runner.target === 'quickjs' ? tool.code : undefined, args, values, {
           code: runner.component.code, plugin: row.plugin, tool: row.tool, services: runner.services, target: runner.target,
           workspace: tool.files === 'workspace' ? tool.workspace : undefined,
@@ -693,7 +717,10 @@ export class Plugins {
           const now = permission();
           if (now.decision === 'deny' || (auto && now.decision !== 'allow')) throw new Problem(403, 'permission_denied');
         };
-        const result = await runWorkspaceTool(project.root, tool.workspace, args, check);
+        check();
+        const result = tool.workspace==='read-result'
+          ? resultPage(this.store,session,row.mode,String(args.id),args.stream,args.cursor??'0:0')
+          : await runWorkspaceTool(project.root, tool.workspace, args, check);
         check();
         row.output = JSON.stringify(result);
       } else if (search) {
@@ -723,6 +750,8 @@ export class Plugins {
       row.status = 'failed';
       row.output = null;
       row.error = error instanceof Problem ? error.code : signal?.aborted ? 'tool_cancelled' : 'plugin_execution';
+    } finally {
+      finish?.(row.error??row.status);
     }
     return settle(grantScope);
   }
@@ -761,7 +790,9 @@ export const draftInstructions = [
   'Extend existing capabilities through the relevant components. Project exploration is built into work mode. Optional runtime:{model:{path,modelsPath,response,code},tools:{code},session:{order,historyTurns},storage:{images},scheduler:{order}}. Session order is recent or title, historyTurns is 0–1000. Storage images is inline or binary. Scheduler order is due, manual-first or newest-first. Runtime components require separate selection in settings.',
   'Model paths are relative to a configured base and response is stream or json. With model code, protocol may be compatible (default), anthropic or opencode. Use args.phase. For request return {body} from args.system, args.model and args.inputs or {text} locally. For response map args.body to {text,input,output}. For models map args.body to an array of model IDs.',
   'A runtime.tools runner receives args.plugin, args.tool, args.input, args.target and approved project.files. Its optional targets array may include quickjs (default), node, checks, search, workspace, mcp and openclaw. For workspace, args.workspace identifies the underlying operation, even for aliases, and project.files is empty. Only quickjs supplies run() for the original tool. For all other targets implement the entire result in QuickJS.',
-  'Runtime JS is synchronous QuickJS with JSON input args. runtime.agentLoop:{maxSteps,code} selects up to 8 actions using args.step (starts at 0), args.text, args.state, args.previous (text and receipts after a step). Return {action:"model",instruction?}, {action:"reply",text}, {action:"tools",calls:[{plugin,tool,args}]}, or {action:"stop"} after the first step. Optional state passes to the next step. Use args.tools to discover available tools, including built-in workspace operations in work mode. runtime.sessionLog:{code} returns a JSON record for args.phase==="append" using args.message, and a string from args.entry for phase "read".',
+  'Runtime JS is synchronous QuickJS with JSON input args. runtime.agentLoop:{maxSteps,code} selects up to 8 actions using args.step (starts at 0), args.maxSteps, args.readOnly, args.corrections (new user instructions), args.text, args.state, args.previous (text and receipts after a step). Return {action:"model",instruction?}, {action:"reply",text}, {action:"tools",calls:[{plugin,tool,args}]}, or {action:"stop"} after the first step. Optional state passes to the next step. Use args.tools to discover available tools, including built-in workspace operations in work mode. runtime.sessionLog:{code} returns a JSON record for args.phase==="append" using args.message, and a string from args.entry for phase "read".',
+  'runtime.hooks:{code} receives version:1 metadata with args.event run, model, tool, edit, investigation or git plus .before or .after. Return {decision:"continue",note?} or use decision:"deny" before an action. Notes are at most 300 characters. A hook cannot change arguments or grant permission.',
+  'runtime.context:{code} ranks args.candidates (user excerpts with source, kind and text) under args.bytes. Return an array of unique zero-based indexes. Work runtime.language:{code} implements navigate-code using args.path, line, column, action and source. Return {results:[...]} with at most 64 locations.',
   'runtime.approval:{code} returns "allow", "ask" or "deny" within user grants using args.decision, args.mode, args.operation and either args.input for tool or command, or args.paths for edit. Work only: runtime.sandbox:{description,code} receives args.program, argv and files (path to text) and returns {code:0,stdout,stderr,changes?:[{path,content}]} for a virtual offline command.',
   'For new interactive screens use top-level pages:[{id,title,html,css,script}] (up to 8). A selected runtime.ui:{title,html,css,script} replaces the main view. Both accept surface:"conversation" (default) or "workspace" for a full page. Script runs in an isolated iframe with narrowSignal.onUpdate(({core,locale,dark})=>{}) and narrowSignal.proposeDraft(text). Only runtime.ui also receives messages (role,text,created), stream and busy. Use textContent to render messages. No host DOM, network or API access. Use tools:[] for UI-only plugins.',
   'To compose reusable logic across plugins, define runtime["service:name"]:{code} and declare uses:["name"] on a scripted runtime component. Call services.name(input) if bound, with a fallback when absent. Service names follow plugin ID syntax. Services receive only args. Never hard-code the provider plugin ID.',

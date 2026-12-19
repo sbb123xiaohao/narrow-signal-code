@@ -1,6 +1,7 @@
 import '../../static/desktop-pet/avatar.css';
 import { pluginLabels } from '../shared/plugin-labels.js';
 import { For, Show, batch, createSignal, createEffect, createMemo, onCleanup, onMount } from 'solid-js';
+import { GitPanel } from './git-panel.js';
 import { render } from 'solid-js/web';
 import {
   ChevronRight, Ellipsis, FileCode2, FolderOpen, ListTodo, MessageSquarePlus,
@@ -45,6 +46,7 @@ import './features.css';
 import './preferences.css';
 import './motion.css';
 import './workbench.css';
+import './agent.css';
 import '../../static/select-menu.css';
 
 type SidePanel = 'files' | 'context' | 'history' | 'skills' | 'plugins' | 'review' | null;
@@ -148,7 +150,7 @@ function Main() {
   const commandLabel = () => core() === 'daily' ? tr('dailyCommandSearch', '搜索对话、模型和操作') : say('command');
   const currentTitle = () => view() ? sessionTitle(view()!.session) : say('new');
   const turns = createConversation({
-    core, view, overview, activeProvider, blocked: () => loading() || openingProject() || updatingModel() || Boolean(toolRun()),
+    core, view, overview, activeProvider, blocked: () => loading() || openingProject() || updatingModel() || Boolean(toolRun()??backgroundId()),
     reload: loadWorkspace, openModels: () => openPreferences('models-add'), missingModel: () => say('noModel'), notify,
     scrollToEnd() {
       requestAnimationFrame(() => canvas?.scrollTo({
@@ -335,6 +337,17 @@ function Main() {
     setMobileNav(false);
   }
 
+  async function forkSession(message:string){
+    const session=view()?.session;
+    if (!session || navigationBlocked()) return;
+    const current=foregroundSession();
+    try {
+      const title=(t('forkTitle')+' · '+sessionTitle(session)).slice(0,120);
+      const created=await api<{id:string}>('session/fork',{session:session.id,message,title});
+      if (current()) await loadWorkspace(created.id);
+    } catch(e) {if(current())notify((e as Error).message);}
+  }
+
   async function newSession() {
     if (navigationBlocked()) return;
     if (!boot()?.project) { await chooseProject(); return; }
@@ -489,19 +502,38 @@ function Main() {
   }
 
 
-  async function decidePluginCall(call: PluginCall, action: 'approve' | 'reject' | 'once' | 'session' | 'always' | 'deny', resume=false) {
+  async function decidePluginCall(call: PluginCall, action: 'approve' | 'reject' | 'once' | 'session' | 'always' | 'deny' | 'background', resume=false) {
     const session = view()?.session.id;
     if (!session || busy()) return;
     setToolRun(call.id);
-    try { await api('plugin/call', { session, id: call.id, action }); await loadWorkspace(session); }
+    const current=foregroundSession();
+    try {
+      await api('plugin/call', { session, id:call.id, ...(action==='background'?{action:'once',background:true}:{action}) });
+      if (current()) await loadWorkspace(session);
+    }
     catch (reason) { notify(reason instanceof Error ? reason.message : 'Unable to review tool request.'); return; }
     finally { setToolRun(undefined); }
     if (resume && view()?.session.id===session) await turns.send(call.message);
   }
 
+  const backgroundId = () => view()?.jobs?.find(job=>job.finished===null)?.id;
+  createEffect(()=>{
+    const id=backgroundId(),session=view()?.session.id;
+    if (!id || !session) return;
+    let active=true;
+    onCleanup(()=>{active=false;});
+    void (async()=>{
+      while (active) {
+        const jobs=await api<NonNullable<SessionView['jobs']>>('command/jobs',{session,wait:id});
+        if (!jobs.some(job=>job.id===id && job.finished===null)) break;
+      }
+      if (active) await loadWorkspace(session);
+    })().catch(reason=>{if(active)notify(reason.message);});
+  });
+
   async function stopPluginCall(id: string) {
     const session = view()?.session.id;
-    if (!session || toolRun() !== id) return;
+    if (!session || (toolRun() !== id && backgroundId()!==id)) return;
     try { await api('plugin/call/stop', { session, id }); }
     catch (reason) { notify(reason instanceof Error ? reason.message : 'Unable to stop tool.'); }
   }
@@ -916,6 +948,11 @@ function Main() {
               </div>
               <ComponentWidget name="conversation-header" label={currentTitle()} />
               <div class="conversation-actions">
+                <Show when={core()==='work' && view()?.session.id} keyed>{session=>
+                  <GitPanel session={session} root={boot()!.project!.root} busy={busy()||Boolean(backgroundId())}
+                    readOnly={view()?.control?.readOnly===true} open={root=>void openProject(root)}
+                    draft={turns.draft()} use={turns.editDraft} reload={()=>loadWorkspace(session)}/>
+                }</Show>
                 <Show when={view()?.edits.length || editNeedsAttention()}>
                   <button class="icon-button review-trigger" classList={{ 'needs-attention': editNeedsAttention() }}
                     onClick={openReview} title={editPanelTitle()} aria-label={editPanelTitle()}>
@@ -940,9 +977,9 @@ function Main() {
                 failure={turns.failure()} canRetry={turns.canRetry()}
                 retry={() => turns.retry()} dismissFailure={turns.dismissFailure}
                 openModels={() => openPreferences('models')}
-                openReview={openReview} decidePlan={decidePlan} decidePluginCall={decidePluginCall}
+                openReview={openReview} fork={forkSession} selectSession={selectSession} decidePlan={decidePlan} decidePluginCall={decidePluginCall}
                 resume={id=>void turns.send(id)} addReadTarget={turns.addReadTarget} readTargets={turns.editSources()}
-                activeTool={toolRun()} stopPluginCall={stopPluginCall}
+                activeTool={toolRun()??backgroundId()} stopPluginCall={stopPluginCall}
                 notify={notify} say={say} tr={tr} />}>{screen =>
                 <PluginScreen screen={screen} session={view()} core={core()} locale={locale()}
                   dark={colorTheme() === 'dark'} stream={turns.stream()} busy={busy()} stop={turns.stop}
@@ -955,7 +992,7 @@ function Main() {
                   }} />
               }</Show>
               <Show when={!pluginWorkspace() && boot() && (boot()!.project || core() === 'work')}>
-                <Composer conversation={turns} core={core()} boot={boot()} overview={overview()} active={activeProvider()} models={savedModels()} updatingModel={updatingModel()}
+                <Composer selectSession={selectSession} updateControl={(id,control)=>setView(state=>state?.session.id===id?{...state,control}:state)} conversation={turns} core={core()} boot={boot()} overview={overview()} active={activeProvider()} models={savedModels()} updatingModel={updatingModel()}
                   appearanceRevision={appearanceRevision()} addModel={() => openPreferences('models-add')}
                   needProject={core() === 'work' && !boot()?.project}
                   openProject={() => void chooseProject()}

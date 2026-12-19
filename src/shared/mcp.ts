@@ -27,3 +27,12 @@ export interface McpToolSummary {
   inputSchema: Record<string, unknown>;
   fingerprint: string;
 }
+
+export interface McpContextItem {
+  key: string;
+  kind: 'resource' | 'template' | 'prompt';
+  name: string;
+  description: string;
+  uri?: string;
+  fields: { name: string; description?: string; required?: boolean }[];
+}

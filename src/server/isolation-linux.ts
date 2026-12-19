@@ -4,7 +4,8 @@ import os from 'node:os';
 import path from 'node:path';
 import { Problem } from '../shared/contracts.js';
 import type { SandboxReason } from '../shared/permissions.js';
-import { archiveBytesLimit, commandTimeout, outputLimit, SandboxDirectory, workspaceBytesLimit, type RunOptions } from './isolation-runtime.js';
+import { captureCommand } from './command-output.js';
+import { archiveBytesLimit, commandTimeout, type CommandOutput, SandboxDirectory, workspaceBytesLimit, type RunOptions } from './isolation-runtime.js';
 import { readSandboxSnapshot } from './sandbox-result.js';
 import { projectBytesLimit } from './sandbox-files.js';
 
@@ -132,7 +133,7 @@ export class IsolatedWorkspace extends SandboxDirectory {
 
   async runRestrictedCommand(
     command: string, args: string[], { signal, timeoutMs = commandTimeout }: RunOptions = {},
-  ): Promise<{ code: number | null; stdout: string; stderr: string; archive: Buffer }> {
+  ): Promise<CommandOutput & { archive: Buffer }> {
     if (probeLinux()) throw new Problem(403, 'isolation_unavailable');
     if (signal?.aborted) throw new Problem(409, 'tool_cancelled');
 
@@ -143,8 +144,8 @@ export class IsolatedWorkspace extends SandboxDirectory {
     const channels: readonly (NodeJS.EventEmitter | null | undefined)[] = child.stdio;
     const archivePipe = channels[5];
     return await new Promise((resolve, reject) => {
-      const stdout: Buffer[] = [], stderr: Buffer[] = [], status: Buffer[] = [], archive: Buffer[] = [];
-      let remaining = outputLimit;
+      const status: Buffer[] = [], archive: Buffer[] = [];
+      const capture = captureCommand();
       let archiveSize = 0;
       let failure: Problem | undefined;
       function stop(error: Problem) {
@@ -156,12 +157,8 @@ export class IsolatedWorkspace extends SandboxDirectory {
       signal?.addEventListener('abort', cancel, { once: true });
       if (signal?.aborted) cancel();
 
-      function collect(target: Buffer[], chunk: Buffer) {
-        if (remaining > 0) target.push(chunk.subarray(0, remaining));
-        remaining -= chunk.length;
-      }
-      child.stdout?.on('data', (chunk: Buffer) => collect(stdout, chunk));
-      child.stderr?.on('data', (chunk: Buffer) => collect(stderr, chunk));
+      child.stdout?.on('data', capture.stdout);
+      child.stderr?.on('data', capture.stderr);
       child.stdio[4]?.on('data', (chunk:Buffer) => status.push(chunk));
       archivePipe?.on('data', (chunk: Buffer) => {
         if (failure) return;
@@ -183,8 +180,7 @@ export class IsolatedWorkspace extends SandboxDirectory {
         const started = Buffer.concat(status).toString('utf8').includes('"child-pid"');
         if (!started) return reject(new Problem(403, 'isolation_unavailable'));
         resolve({
-          code, stdout: Buffer.concat(stdout).toString('utf8'),
-          stderr: Buffer.concat(stderr).toString('utf8') + (remaining < 0 ? '\n[output truncated]' : ''),
+          code, ...capture.finish(),
           archive: Buffer.concat(archive, archiveSize),
         });
       });

@@ -5,9 +5,14 @@ $desktop = [Environment]::GetFolderPath('Desktop')
 $programs = [Environment]::GetFolderPath('Programs')
 $icon = Join-Path $InstallDirectory 'resources\narrow-signal.ico'
 $target = Join-Path $InstallDirectory 'Nuvora Code.exe'
+# The separate ICO remains available for pinned shortcuts from older installs.
 if ((Get-FileHash $icon).Hash -ne (Get-FileHash "$PSScriptRoot/../static/icon.ico").Hash) {
     throw 'The installed icon differs from the application icon.'
 }
+Add-Type -AssemblyName System.Drawing
+$associated = [System.Drawing.Icon]::ExtractAssociatedIcon($target)
+if (!$associated) { throw 'Windows cannot extract the application icon from the EXE.' }
+$associated.Dispose()
 $shell = New-Object -ComObject Shell.Application
 # WScript.Shell replaces characters outside the active ANSI code page with
 # question marks. Read all three Unicode paths from the Windows Shell instead.
@@ -24,7 +29,7 @@ foreach ($file in @("$desktop\Narrow Signal Code.lnk", "$programs\Narrow Signal.
     }
     [string]$iconPath = ''
     $index = $link.GetIconLocation([ref]$iconPath)
-    if ($iconPath -ne $icon -or $index -ne 0) { throw "Unexpected icon for $file ($iconPath,$index)" }
+    if ($iconPath -ne $target -or $index -ne 0) { throw "Unexpected icon for $file ($iconPath,$index)" }
     if ($item.ExtendedProperty('System.AppUserModel.ID') -ne 'dev.nuvora.code' -or
         $item.ExtendedProperty('System.AppUserModel.ToastActivatorCLSID') -ne '{86E1B2A3-E013-43E3-ABF4-58244C63B5F4}') {
         throw "Invalid application identity for $file"

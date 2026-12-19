@@ -1,7 +1,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { Problem } from '../shared/contracts.js';
-import { checkedPath, FILE_LIMIT, isWorkspacePath, scan } from './files.js';
+import { checkedPath, INSPECTION_LIMIT, isWorkspacePath, scan, workspaceRoot } from './files.js';
 
 export const projectBytesLimit = 32 * 1024 * 1024;
 export const maxSnapshotEntries = 5000;
@@ -20,7 +20,7 @@ export function readProjectFile(root: string, relative: string): ProjectFile | u
     if (!first.isFile() || first.nlink !== 1n || path.relative(full, fs.realpathSync.native(full))) return;
     fd = fs.openSync(full, fs.constants.O_RDONLY | (fs.constants.O_NOFOLLOW ?? 0) | (fs.constants.O_NONBLOCK ?? 0));
     const opened = fs.fstatSync(fd, { bigint: true });
-    if (!sameFile(first, opened) || opened.size > BigInt(FILE_LIMIT)) return;
+    if (!sameFile(first, opened) || opened.size > BigInt(INSPECTION_LIMIT)) return;
     const data = Buffer.alloc(Number(opened.size) + 1);
     let bytes = 0;
     while (bytes < data.length) {
@@ -43,15 +43,21 @@ export function readProjectFile(root: string, relative: string): ProjectFile | u
 }
 
 export function populateProject(root: string, copy: string | undefined, signal?: AbortSignal, limit = projectBytesLimit) {
+  root = workspaceRoot(root);
   const originals = new Map<string, ProjectFile>();
-  const index = scan(root);
+  const index = scan(root, maxSnapshotEntries);
+  const exclusions = { oversized: 0, unreadable: 0, capacity: 0, indexTruncated: index.truncated };
   let bytes = 0;
   let omitted = index.truncated;
   for (const file of index.files) {
     if (signal?.aborted) throw new Problem(409, 'tool_cancelled');
+    if (file.bytes > INSPECTION_LIMIT) { exclusions.oversized++; omitted = true; continue; }
+    if (bytes + file.bytes > limit) { exclusions.capacity++; omitted = true; continue; }
     const source = readProjectFile(root, file.path);
     const size = source ? Buffer.byteLength(source.text) : 0;
     if (!source || bytes + size > limit) {
+      if (!source) exclusions.unreadable++;
+      else exclusions.capacity++;
       omitted = true;
       continue;
     }
@@ -64,11 +70,12 @@ export function populateProject(root: string, copy: string | undefined, signal?:
     originals.set(file.path, source);
     bytes += size;
   }
-  return { originals, omitted };
+  return { originals, omitted, coverage: { files: originals.size, bytes, exclusions } };
 }
 
 // Native runners terminate their processes before this walk begins.
 export function readSandboxDirectory(root: string, textLimit = projectBytesLimit): SandboxSnapshot {
+  root = workspaceRoot(root);
   const files = new Map<string, string>(), modes = new Map<string, number>();
   let omitted = false, entries = 0, bytes = 0;
   function walk(dir: string, prefix: string) {

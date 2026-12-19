@@ -3,7 +3,9 @@ import { formatShortcut } from './shortcut-labels.js';
 import { shortcutPreferences } from './shortcut-preferences.js';
 import { createSignal, For, Show } from 'solid-js';
 import { ArrowUp, BarChart3, BookOpen, FileCode2, FolderOpen, ListTodo, Paperclip, Plus, Puzzle, ShieldCheck, Square, X } from 'lucide-solid';
-import { type Core, type Overview, type Provider } from '../shared/contracts.js';
+import { Investigations } from './investigations.js';
+import { AgentPanel } from './agent-panel.js';
+import { type AgentControl,type Core, type Overview, type Provider } from '../shared/contracts.js';
 import { approvalModes, type ApprovalMode } from '../shared/permissions.js';
 import { attachmentTypes, previewAttachment } from '../web/attachments.js';
 import { companionButton } from '../web/companion.js';
@@ -14,6 +16,8 @@ import { ComposerEffort } from './composer-effort.js';
 
 interface ComposerProps {
   conversation: Conversation;
+  selectSession(id:string):void;
+  updateControl(session:string,value:AgentControl):void;
   core: Core;
   boot?: WorkspaceBoot;
   needProject: boolean;
@@ -120,6 +124,14 @@ export function Composer(props: ComposerProps) {
         if (event.dataTransfer?.files.length) void attachFiles(event.dataTransfer.files);
       }}
     >
+      <Show when={core()==='work' && props.conversation.session()?.session.id} keyed>{session=>
+        <div class="agent-tools">
+          <AgentPanel session={session} state={props.conversation.session()?.control} busy={busy()} draft={draft()}
+            change={value=>props.updateControl(session,value)} reload={()=>props.conversation.reload(session)} use={props.conversation.useQueued}/>
+          <Investigations session={session} paths={contextFiles()} busy={busy()} draft={draft()} use={editDraft}
+            model={activeProvider()?.model} open={props.selectSession}/>
+        </div>
+      }</Show>
       <Show when={attachments().length}>
         <div class="attachment-chips">
           <For each={attachments()}>

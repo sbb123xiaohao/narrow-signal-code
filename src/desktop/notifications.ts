@@ -23,7 +23,7 @@ export function desktopNotifications(focus:()=>void):NativeReminders {
     if(process.platform!=='win32'||shortcut)return true;
     const exe=app.getPath('exe');
     const folder=path.join(app.getPath('appData'),'Microsoft','Windows','Start Menu','Programs');
-    const icon=app.isPackaged ? path.join(process.resourcesPath,'narrow-signal.ico') : path.join(app.getAppPath(),'static','icon.ico');
+    const icon=app.isPackaged ? exe : path.join(app.getAppPath(),'static','icon.ico');
     try {
       fs.mkdirSync(folder,{recursive:true});
       // Electron validates <productName>.lnk when registering toast activation.

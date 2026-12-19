@@ -1,7 +1,7 @@
 import { generationPetState } from '../web/companion.js';
 import { batch, createSignal, onCleanup } from 'solid-js';
 import { skillFitsMode, skillSelectionLimit } from '../shared/contracts.js';
-import type { Core, Overview, SessionView, TokenUsage } from '../shared/contracts.js';
+import type { AgentInput,Core, Overview, SessionView, TokenUsage } from '../shared/contracts.js';
 import { pluginSelectionLimit } from '../shared/plugins.js';
 import type { PluginCall } from '../shared/plugins.js';
 import { outgoingAttachments, readAttachments } from '../web/attachments.js';
@@ -25,6 +25,7 @@ interface ConversationHost {
 
 export function createConversation(host: ConversationHost) {
   const [draft, setDraft] = createSignal('');
+  const [queued,setQueued]=createSignal<AgentInput>();
   const [mode, setMode] = createSignal<'plan' | 'build'>('build');
   const [editSources,setEditSources]=createSignal(new Map<string,string>());
   const [files, setFiles] = createSignal<string[]>([]);
@@ -66,6 +67,7 @@ export function createConversation(host: ConversationHost) {
   function editDraft(text: string) {
     const session = host.view()?.session.id;
     draftRevision += 1;
+    if (queued()?.text!==text.trim()) setQueued(undefined);
     setDraft(text);
     if (!session) return;
     const key = 'nuvora.draft.' + session;
@@ -74,6 +76,7 @@ export function createConversation(host: ConversationHost) {
   }
 
   function restoreDraft(session?: string) {
+    setQueued(undefined);
     draftRevision += 1;
     batch(() => {
       setDraft(session ? sessionStorage.getItem('nuvora.draft.' + session) || '' : '');
@@ -174,15 +177,18 @@ export function createConversation(host: ConversationHost) {
   }
 
   async function attachFiles(files: FileList | File[]) {
-    if (importing() || busy()) return;
+    if (importing() || busy()) return false;
     const core = host.core(),
       session = host.view()?.session.id;
     setImporting(true);
     try {
       const added = await readAttachments(Array.from(files), attachments());
-      if (host.core() === core && host.view()?.session.id === session) setAttachments((items) => [...items, ...added]);
+      if (host.core() !== core || host.view()?.session.id !== session || busy()) return false;
+      setAttachments((items) => [...items, ...added]);
+      return true;
     } catch (reason) {
       host.notify(reason instanceof Error ? reason.message : t('error'));
+      return false;
     } finally {
       setImporting(false);
     }
@@ -197,6 +203,7 @@ export function createConversation(host: ConversationHost) {
     return {
       session: host.view()?.session.id,
       text: draft(),
+      ...(work && queued()?.text===draft().trim() && host.view()?.control?.inputs.some(item=>item.id===queued()?.id)?{queuedInput:queued()!.id}:{}),
       mode: promptMode(),
       files: work ? files() : [],
       ...(work && promptMode()==='build' && editSources().size ? {editSources:[...editSources().values()]} : {}),
@@ -353,6 +360,9 @@ export function createConversation(host: ConversationHost) {
       : Boolean(draft().trim() || task()),
     retry: () => { if (!busy()) void send(resumeRetry()); },
     editDraft,
+    useQueued: (item:AgentInput)=>{editDraft(item.text);setQueued(item);},
+    session:host.view,
+    reload:host.reload,
     restoreDraft,
     resetCore,
     reconcile,

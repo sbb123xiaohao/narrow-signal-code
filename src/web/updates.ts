@@ -12,7 +12,7 @@ export async function updateRelease(action:string) {
 export function releasePanel() {
   if (!release) return '';
   const {current,available,staged,configured,automatic,failed,canRollback}=release;
-  return `<section class="personal-section" aria-label="${E(t('appUpdates'))}"><h3>${E(t('appUpdates'))}</h3>
+  return `<section class="personal-section" aria-label="${E(t('appUpdates'))}"><h3 data-release-heading tabindex="-1">${E(t('appUpdates'))}</h3>
     <p>${E(t('updateCurrent'))} · ${E(current)}</p>
     ${!configured?`<p class="hint">${E(t('updateConfigure'))}</p>`:`
     <p class="hint">${E(t(staged?'updateStaged':available?'updateAvailable':release.checked?'updateLatest':

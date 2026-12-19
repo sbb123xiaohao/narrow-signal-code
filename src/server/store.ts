@@ -9,6 +9,8 @@ import { Problem, nonempty, str } from '../shared/contracts.js';
 import type { ChatMessage, DraftPlan, Edit, Mode, Project, Provider, Session, SessionView, Settings, Skill, Task, TaskRun, UsageTotals } from '../shared/contracts.js';
 import { parseSkill } from './skills.js';
 import { agentView } from './agent-progress.js';
+import { controls } from './agent-controls.js';
+import { commandJobs } from './command-output.js';
 import { pluginCalls } from './plugins.js';
 import { migrateWorkspace, workspaceSchema, workspaceSchemaVersion } from './workspace-schema.js';
 import { snapshotDatabase } from './workspace-backups.js';
@@ -120,10 +122,15 @@ export class Store {
     }catch(error){db.close();throw error;}
   }
   recoverInterruptedPluginCalls() {
+    this.db.prepare("UPDATE investigations SET status='cancelled',error='tool_interrupted',finished=? WHERE status='running'").run(Date.now());
+    this.db.prepare("UPDATE agent_runs SET status='interrupted' WHERE status IN ('running','pausing')").run();
     this.db.prepare(`UPDATE plugin_calls SET status='failed',
       error=CASE WHEN gateway_revision IS NULL THEN 'tool_interrupted'
         WHEN gateway_target LIKE 'mcp:%' THEN 'mcp_uncertain' ELSE 'openclaw_uncertain' END
       WHERE status='running'`).run();
+    this.db.prepare(`UPDATE plugin_calls SET status='failed',error='tool_interrupted' WHERE status='pending' AND
+      id IN (SELECT request FROM command_jobs WHERE finished IS NULL)`).run();
+    this.db.prepare('UPDATE command_jobs SET finished=? WHERE finished IS NULL').run(Date.now());
   }
 
   tx<T>(fn: () => T): T {
@@ -191,6 +198,23 @@ export class Store {
     this.db.prepare('INSERT INTO sessions(id,project,title,main,updated) VALUES(?,?,?,?,?)').run(id,project,title,Number(main),Date.now());
     return id;
   }
+  fork(project:string,session:string,message:string,title:string){
+    this.getSession(project,session);
+    return this.tx(()=>{
+      // Copy the canonical transcript and payloads only. Do not transfer
+      // approvals, grants, executable checkpoints or live-sync membership.
+      const history=this.history(session,true,false,true);
+      const through=history.findIndex(row=>row.id===message);
+      if(through<0) throw new Problem(404,'missing');
+      const id=this.session(project,title);
+      for (const row of history.slice(0,through+1)) this.message({...row,id:randomUUID(),session:id,origin:row.origin||row.id});
+      this.db.prepare('INSERT INTO session_forks(session,parent,message) VALUES(?,?,?)').run(id,session,message);
+      this.db.prepare(`INSERT INTO agent_controls(session,read_only,step_limit,token_limit,cost_limit)
+        SELECT ?,read_only,step_limit,token_limit,cost_limit FROM agent_controls WHERE session=?`).run(id,session);
+      this.db.prepare('UPDATE sessions SET updated=? WHERE id=?').run(Date.now(),id);
+      return {id};
+    });
+  }
   companionId(project:string) {
     return this.kv<string>('companion:'+project,'');
   }
@@ -234,11 +258,12 @@ export class Store {
   }
   view(project: string, id: string): SessionView {
     const session=this.getSession(project,id);
-    return {session,messages:this.history(id,false),
+    const fork=this.db.prepare('SELECT parent,message FROM session_forks WHERE session=?').get(id) as SessionView['fork'];
+    return {session,fork,messages:this.history(id,false),
       tasks:this.tasks(id),
       edits:this.db.prepare('SELECT * FROM edits WHERE session=? ORDER BY rowid').all(id) as unknown as Edit[],
       plans:this.db.prepare('SELECT id,tasks,status FROM plans WHERE session=? ORDER BY rowid').all(id).map(r=>({...r,tasks:JSON.parse(String(r.tasks))})) as unknown as DraftPlan[],
-      pluginCalls:pluginCalls(this,id),agent:agentView(this,id),
+      pluginCalls:pluginCalls(this,id),jobs:commandJobs(this,id),control:controls(this,id),agent:agentView(this,id),
       taskRuns:this.db.prepare(`SELECT r.*,
         (SELECT count(*) FROM edits e WHERE e.message=r.id AND e.status='pending')+
         (SELECT count(*) FROM plugin_calls c WHERE c.message=r.id AND c.status IN ('pending','running')) AS pending

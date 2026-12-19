@@ -11,6 +11,12 @@ import { sourceKit } from './archive.js';
 import { readSource, scan } from './files.js';
 import { previewEditMerge, reviewEdits } from './edits.js';
 import { modelCatalog, providerKey, withProvider } from './providers.js';
+import { gitAction,gitBusy } from './git-workspace.js';
+import { hookHistory } from './agent-hooks.js';
+import { investigationAction } from './investigations.js';
+import { changeControls,controls } from './agent-controls.js';
+import { commandJobs,resultPage } from './command-output.js';
+import { workCommands } from './work-commands.js';
 import { resumeStep } from './agent-progress.js';
 import { generateText } from './assistant.js';
 import type { Prompt } from './assistant.js';
@@ -593,6 +599,8 @@ async function startWorkspaceServer(workspace:Awaited<ReturnType<typeof openWork
         controllers.add(controller);
         try {
           if(b.action==='connect') return json(res,{tools:await plugins.mcp.discover(project.id,id,controller.signal)});
+          if(b.action==='catalog'||b.action==='preview') return json(res,await plugins.mcp.context(project.id,config,
+            {action:b.action,key:b.key,values:b.values},controller.signal));
           if(b.action==='install') {
             if(!Array.isArray(b.tools) || b.tools.some((name:unknown)=>typeof name!=='string')) throw new Problem(400,'mcp_tools');
             const tools=await plugins.mcp.discover(project.id,id,controller.signal);
@@ -631,10 +639,38 @@ async function startWorkspaceServer(workspace:Awaited<ReturnType<typeof openWork
         return json(res,plugins.permissions.reviewProjectPolicy(project,b.accept,nonempty(b.hash,64)));
       }
       const session=store.getSession(project.id,nonempty(b.session,80));
+      if (core==='work' && route==='/api/git') {
+        const controller=new AbortController();
+        controllers.add(controller);
+        try { return json(res,await gitAction(store,runs,project,session.id,b,controller.signal)); }
+        finally { controllers.delete(controller); }
+      }
+      if (core==='work' && gitBusy(project.id)) throw new Problem(409,'git_busy');
+      if (core==='work' && route==='/api/agent/hooks') return json(res,hookHistory(store,project.id,session.id));
+      if (core==='work' && route==='/api/agent/investigate') {
+        const settings=store.settings(),provider=settings.providers.find(p=>p.id===settings.active)!;
+        const adapter=modelAdapter(store,project.id);
+        return json(res,await investigationAction({store,project,session:session.id,runs,provider,recordUsage:sync.usageRecorder(),
+          reply:(system,prompt,signal)=>withProvider(provider,keys,chatGpt,signal,(key,signal)=>
+            generateText(provider,key,system,prompt,signal,adapter))},b));
+      }
+      if (core==='work' && route==='/api/agent/control') {
+        return json(res,b.action==='status' ? controls(store,session.id) : changeControls(store,runs,session.id,b));
+      }
+      if (core==='work' && route==='/api/command/log') {
+        if (b.mode!=='plan' && b.mode!=='build') throw new Problem(400,'invalid_input');
+        return json(res,resultPage(store,session.id,b.mode,nonempty(b.id,64),b.stream,b.cursor??'0:0'));
+      }
+      if (core==='work' && route==='/api/command/jobs') {
+        if (b.wait!==undefined) await runs.wait(session.id,nonempty(b.wait,64));
+        return json(res,commandJobs(store,session.id));
+      }
       if(route==='/api/plugin/call/stop') {
         return json(res,{stopping:runs.stopTool(session.id,nonempty(b.id,64))});
       }
       if(runs.has(session.id)) throw new Problem(409,'session_busy');
+      if (route==='/api/session/fork')
+        return json(res,store.fork(project.id,session.id,nonempty(b.message,80),nonempty(b.title??'Fork',120)));
       if(route==='/api/prompt'||route==='/api/prompt/context') {
         const settings=store.settings(),provider=settings.providers.find(p=>p.id===settings.active)!;
         const duplicate=typeof b.id==='string' && store.db.prepare('SELECT id FROM messages WHERE id=? AND session=?').get(b.id,session.id);
@@ -678,6 +714,24 @@ async function startWorkspaceServer(workspace:Awaited<ReturnType<typeof openWork
         const mapped = b.action==='approve'?'once':b.action==='reject'?'deny':b.action;
         if(mapped!=='once'&&mapped!=='session'&&mapped!=='always'&&mapped!=='deny') throw new Problem(400,'invalid_input');
         const id=nonempty(b.id,64);
+        if (b.background!==undefined && b.background!==false) {
+          if (core!=='work' || b.background!==true || mapped!=='once' ||
+            !store.db.prepare("SELECT 1 FROM plugin_calls WHERE id=? AND session=? AND status='pending' AND plugin=?").get(id,session.id,workCommands.manifest.id))
+            throw new Problem(400,'command_approval_required');
+          const {controller,release}=runs.start(session.id,id);
+          try {
+            store.db.prepare('INSERT INTO command_jobs(request,started) VALUES(?,?)').run(id,Date.now());
+          } catch(error) { release(); throw error; }
+          // Detached only from the HTTP response. The normal per-session
+          // writer, shutdown cancellation, approval and edit review still apply.
+          void plugins.decide(project,session.id,id,'once',{signal:controller.signal})
+            .catch(()=>store.db.prepare("UPDATE plugin_calls SET status='failed',error='plugin_execution' WHERE id=? AND status IN ('pending','running')").run(id))
+            .finally(()=>{
+              try { store.db.prepare('UPDATE command_jobs SET finished=? WHERE request=?').run(Date.now(),id); }
+              finally { release(); }
+            }).catch(()=>{ /* database shutdown */ });
+          return json(res,{id,background:true});
+        }
         const {controller:ac,release}=runs.start(session.id,id);
         res.once('close',()=>{if(!res.writableEnded)ac.abort();});
         try {
@@ -687,11 +741,13 @@ async function startWorkspaceServer(workspace:Awaited<ReturnType<typeof openWork
         return;
       }
       if(route==='/api/session/clear'||route==='/api/session/delete') {
+        if(store.db.prepare("SELECT 1 FROM investigations WHERE session=? AND status='running'").get(session.id))
+          throw new Problem(409,'session_busy');
         if(core==='work')ensureEditRecovery(store,project.id);
         store.tx(()=>{
           if(route.endsWith('/clear')) {
             sync.live.detach(session.id,true);
-            for(const table of ['messages','tasks','plans','edits']) store.db.prepare('DELETE FROM '+table+' WHERE session=?').run(session.id);
+            for(const table of ['messages','tasks','plans','edits','agent_inputs','agent_runs','session_forks','investigations','hook_events']) store.db.prepare('DELETE FROM '+table+' WHERE session=?').run(session.id);
             store.db.prepare('UPDATE sessions SET task_current=NULL,updated=MAX(updated+1,?) WHERE id=?').run(Date.now(),session.id);
           }
           else {

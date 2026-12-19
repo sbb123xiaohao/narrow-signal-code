@@ -3,8 +3,9 @@ import path from 'node:path';
 import {fileURLToPath} from 'node:url';
 import {crc32,deflateRawSync} from 'node:zlib';
 const root=fileURLToPath(new URL('../../',import.meta.url));
-const folders=['src','static','scripts','windows','tests','docs','dist','mobile/android/app/src/main','mobile/ios/NuvoraMobile'];
-const single=['.gitignore','package.json','package-lock.json','tsconfig.json','vite.config.ts','README.md','AGENTS.md','LICENSE','Start-Windows.cmd','Start.command',
+const folders=['src','static','scripts','windows','tests','docs/examples','docs/licenses','docs/releases','dist','mobile/android/app/src/main','mobile/ios/NuvoraMobile'];
+const single=['docs/advanced.md','docs/plugins.md','docs/release.md','docs/sync.md','docs/theme-variables.md','docs/titlebar-api.md',
+  '.gitignore','package.json','package-lock.json','tsconfig.json','vite.config.ts','README.md','AGENTS.md','LICENSE','Start-Windows.cmd','Start.command',
   'mobile/README.md','mobile/android/settings.gradle','mobile/android/build.gradle','mobile/android/app/build.gradle',
   'mobile/ios/NuvoraMobile.xcodeproj/project.pbxproj',
   'mobile/ios/NuvoraMobile.xcodeproj/xcshareddata/xcschemes/NuvoraMobile.xcscheme','.github/workflows/native-validation.yml'];

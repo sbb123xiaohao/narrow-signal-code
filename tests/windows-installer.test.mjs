@@ -32,6 +32,18 @@ test('packaged Windows Electron extracts text from a PDF using its bundled worke
   assert.match(pdf.text, /Windowed PDF extraction/);
 });
 
+test('packaged Windows Electron resolves a TypeScript definition using the unpacked worker', {skip:!packagedWindows}, async t=>{
+  const module=path.join(path.dirname(process.execPath),'resources','app.asar','dist','server','workspace-tools.js');
+  const {runWorkspaceTool}=await import(pathToFileURL(module).href);
+  const root=fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(),'narrow-language-')));
+  t.after(()=>fs.rmSync(root,{recursive:true,force:true}));
+  fs.writeFileSync(path.join(root,'one.ts'),'export function openFile() {}');
+  fs.writeFileSync(path.join(root,'two.ts'),"import {openFile} from './one';\nopenFile();");
+  const page=await runWorkspaceTool(root,'navigate-code',{path:'two.ts',line:2,column:1,action:'definition'},()=>{});
+  assert.equal(page.navigation.method,'typescript');
+  assert.equal(page.results[0].path,'one.ts');
+});
+
 test('custom install locations support another drive, spaces, Unicode and the default folder', () => {
   for (const folder of ['D:\\应用\\Nuvora Code', 'E:\\Tools\\nuvora', 'C:\\Users\\Demo\\AppData\\Local\\Programs\\Nuvora Code'])
     assert.equal(validateInstallPath(folder, locations), folder);

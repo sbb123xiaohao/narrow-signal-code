@@ -36,9 +36,10 @@ interface ToolDescription {
 
 // The tool wire format and permission rules use the same provider field for
 // host and extension calls. ':' keeps this identity outside the plugin namespace.
+export const commandToolSource = 'nuvora-restricted-command';
 export const workspaceToolSource = 'builtin:workspace';
 export const workspaceOperations = [
-  'list-directory', 'find-files', 'read-lines', 'search-text', 'list-symbols', 'find-references', 'compare-files',
+  'list-directory', 'find-files', 'read-lines', 'search-text', 'list-symbols', 'find-references', 'compare-files', 'navigate-code', 'read-result',
 ] as const;
 export type WorkspaceOperation = typeof workspaceOperations[number];
 

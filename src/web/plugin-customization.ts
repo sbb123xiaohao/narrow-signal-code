@@ -32,8 +32,13 @@ function color(name: string, label: string, value?: string, fallback = '#6f6f70'
     <input type="color" name="${name}" value="${E(value ?? fallback)}" aria-label="${E(t(label))}"></div>`;
 }
 function palette(variant: 'light' | 'dark', colors?: CustomPalette) {
+  const theme = getComputedStyle(document.documentElement);
+  const aliases: Partial<Record<keyof CustomPalette, string>> = { hover: 'surface-hover', text: 'ink', border: 'line' };
   return `<details class="customization-section"><summary>${E(t(variant))}</summary><div class="customization-grid">
-    ${(Object.keys(paletteLabels) as (keyof CustomPalette)[]).map(key => color(`${variant}.${key}`, paletteLabels[key], colors?.[key], variant === 'dark' ? '#292927' : '#efefeb')).join('')}
+    ${(Object.keys(paletteLabels) as (keyof CustomPalette)[]).map(key => {
+      const token = aliases[key] ?? key;
+      return color(`${variant}.${key}`, paletteLabels[key], colors?.[key], theme.getPropertyValue(`--${variant}-${token}`).trim());
+    }).join('')}
     </div></details>`;
 }
 

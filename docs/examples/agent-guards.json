@@ -1,0 +1,20 @@
+{
+  "format": "nuvora-plugin-v2",
+  "id": "agent-guards",
+  "name": "Review guard · 变更守卫",
+  "version": "1.0.0",
+  "description": "Block writes to generated/ and delegate extra decisions to an optional service. 阻止写入 generated/，可组合额外的审核服务。",
+  "modes": [
+    "plan",
+    "build"
+  ],
+  "tools": [],
+  "runtime": {
+    "hooks": {
+      "uses": [
+        "guard"
+      ],
+      "code": "if (args.event === 'edit.before' && args.paths.some(path => path.toLowerCase().startsWith('generated/'))) return {decision:'deny', note:'Generated sources are read-only.'};\nif (args.event.endsWith('.before') && services.guard) return services.guard(args);\nreturn {decision:'continue'};"
+    }
+  }
+}

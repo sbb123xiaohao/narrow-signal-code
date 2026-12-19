@@ -12,6 +12,9 @@ const allowedHidden = new Set(['.editorconfig','.gitignore','.gitattributes']);
 const invalidPart = (part: string) => !part || part === '..' || part === '.' || /[\\:\x00-\x1f<>|?*"]/.test(part) ||
   /[. ]$/.test(part) || /^(con|prn|aux|nul|com[1-9]|lpt[1-9])(\.|$)/i.test(part);
 export const FILE_LIMIT = 128 * 1024;
+// Large files are for inspection and verification, not implicit permission
+// to attach, replace or store them as edits.
+export const INSPECTION_LIMIT = 2 * 1024 * 1024;
 const MAX_FILES = 1800;
 export const digest = (text: string) => createHash('sha256').update(text).digest('hex');
 function inside(root: string, full: string) {
@@ -23,14 +26,29 @@ export function isWorkspacePath(relative: string): boolean {
     relative.split('/').every(part => !invalidPart(part) && (!isPrivate(part) || allowedHidden.has(part)));
 }
 
+// Windows TEMP and pre-existing project records may use the short (8.3)
+// spelling of an ancestor. Expand the trusted root only. A junction or an
+// alias supplied as a relative file name must not expand the read scope.
+export function workspaceRoot(root: string) {
+  if (process.platform !== 'win32' || !root.includes('~')) return root;
+  if (path.relative(root, fs.realpathSync(root)) || fs.lstatSync(root).isSymbolicLink())
+    throw new Problem(403, 'invalid_path');
+  return fs.realpathSync.native(root);
+}
+
 export function checkedPath(root: string, rel: string): string {
   if (!isWorkspacePath(rel)) throw new Problem(400, 'invalid_path');
+  root = workspaceRoot(root);
   let dest = root;
   for (const part of rel.split('/')) {
     dest = path.join(dest, part);
     const stat = fs.lstatSync(dest, { throwIfNoEntry: false });
-    if (stat?.isSymbolicLink() || (stat && !inside(root, fs.realpathSync(dest)))) throw new Problem(403, 'invalid_path');
-    if (stat && !stat.isDirectory() && !stat.isFile()) throw new Problem(403, 'invalid_path');
+    if (!stat) continue;
+    if (stat.isSymbolicLink() || (!stat.isDirectory() && !stat.isFile())) throw new Problem(403, 'invalid_path');
+    // Node's JS realpath walks every ancestor for every segment on Windows.
+    // The native result also exposes short names and redirected components.
+    if (process.platform === 'win32' ? path.relative(dest, fs.realpathSync.native(dest))
+        : !inside(root, fs.realpathSync(dest))) throw new Problem(403, 'invalid_path');
   }
   return dest;
 }
@@ -58,18 +76,19 @@ export function readSource(root: string, rel: string, missing = false, exactName
   try { return new TextDecoder('utf-8', { fatal: true, ignoreBOM: true }).decode(data); }
   catch { throw new Problem(415, 'not_text'); }
 }
-export function scan(root: string): Pick<Overview, 'files' | 'branch' | 'truncated'> {
+export function scan(root: string, limit = MAX_FILES): Pick<Overview, 'files' | 'branch' | 'truncated'> {
   const files: FileEntry[] = [];
   let truncated = false; let directories = 0;
   function walk(dir: string, prefix: string, depth: number) {
     if (depth > 12 || ++directories > 2500) { truncated = true; return; }
     let rows: fs.Dirent[];
     try { rows = fs.readdirSync(dir, { withFileTypes: true }).sort((a,b) => a.name.localeCompare(b.name,'en')); }
-    catch { return; }
+    catch { truncated = true; return; }
     for (const item of rows) {
-      if (files.length >= MAX_FILES) { truncated = true; return; }
+      if (files.length >= limit) { truncated = true; return; }
       if (invalidPart(item.name) || (isPrivate(item.name) && !allowedHidden.has(item.name)) || item.isSymbolicLink()) continue;
       const rel = prefix ? prefix + '/' + item.name : item.name;
+      if (!isWorkspacePath(rel)) { truncated = true; continue; }
       const absolute = path.join(dir, item.name);
       if (item.isDirectory()) walk(absolute, rel, depth + 1);
       else if (item.isFile()) {
