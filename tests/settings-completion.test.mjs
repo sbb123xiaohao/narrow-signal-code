@@ -9,6 +9,8 @@ import { DatabaseSync } from 'node:sqlite';
 import { providerAccount } from '../dist/server/provider-account.js';
 import { sourceKit } from '../dist/server/archive.js';
 import { ReleaseManager } from '../dist/server/releases.js';
+import { updateControl } from '../dist/server/update-control.js';
+import { desktopUpdates } from '../dist/desktop/updates.js';
 import { schedulerDefinition } from '../dist/desktop/scheduler.js';
 import { scheduleTick } from '../dist/server/schedule-tick.js';
 import { startServer } from '../dist/server/http.js';
@@ -230,6 +232,68 @@ test('closed-app tick respects per-core opt-in and sends each job once',async t=
   assert.match(mac.files[0][1],/App &amp; Demo/);
 });
 
+test('desktop release checks are on demand, accept only stable versions and never install metadata',async t=>{
+  const dir=await temporary(t);
+  const manager=new ReleaseManager({dir,bundled:'1.9.9',automatic:true});
+  const signed=updateControl(manager,()=>assert.fail('unconfigured restart'));
+  const calls=[],opened=[];
+  const stable={draft:false,prerelease:false,tag_name:'v1.10.0',html_url:'https://invalid.example/fake',
+    assets:[{browser_download_url:'https://invalid.example/fake.zip'}]};
+  let respond=()=>Response.json(stable);
+  const desktop=desktopUpdates(signed,async url=>{opened.push(url);},async(url,options)=>{
+    calls.push([url.href,options.redirect,options.signal instanceof AbortSignal]);
+    return respond();
+  });
+  const initial=desktop.status();
+  assert.equal(initial.configured,false);
+  assert.equal(initial.automatic,false);
+  assert.equal(initial.publicReleases,true);
+  assert.equal(initial.checked,undefined);
+  await desktop.action('releases');
+  assert.deepEqual(opened,['https://github.com/sbb123xiaohao/narrow-signal-code/releases/latest']);
+  assert.deepEqual(calls,[]);
+  for (const bad of [
+    ()=>Response.json({...stable,draft:true}),()=>Response.json({...stable,prerelease:true}),
+    ()=>Response.json({...stable,tag_name:'v1.10.0-beta.2'}),()=>Response.json({...stable,tag_name:'1.01.0'}),
+    ()=>Response.json({tag_name:'v2.0.0'}),()=>Response.json(null),()=>new Response('bad json'),
+    ()=>new Response('rate limit',{status:403}),()=>new Response('x'.repeat(512*1024+1)),
+    ()=>{throw new TypeError('network failure');},
+  ]) {
+    respond=bad;
+    await assert.rejects(desktop.action('check'),{code:'update_unavailable'});
+    assert.equal(desktop.status().checked,undefined);
+  }
+  const pending=Promise.withResolvers();
+  respond=()=>pending.promise;
+  const first=desktop.action('check');
+  await assert.rejects(desktop.action('check'),{code:'update_busy'});
+  pending.resolve(Response.json(stable));
+  const status=await first;
+  assert.equal(status.available,'1.10.0');
+  assert.ok(status.checked);
+  assert.equal(manager.status().available,undefined);
+  for(const action of ['download','restart','rollback','https://invalid.example','releases?target=another']){
+    await assert.rejects(desktop.action(action),{code:'update_configuration'});
+  }
+  assert.equal((await desktop.action('releases')).available,'1.10.0');
+  assert.equal(opened.length,2);
+  assert.equal(opened[0],opened[1]);
+  respond=()=>Promise.reject(new Error('offline'));
+  await assert.rejects(desktop.action('check'),{code:'update_unavailable'});
+  assert.equal(desktop.status().checked,undefined);
+  assert.equal(desktop.status().available,undefined);
+  for (const tag_name of ['v1.9.9','1.8.11']) {
+    respond=()=>Response.json({...stable,tag_name});
+    assert.equal((await desktop.action('check')).available,undefined);
+  }
+  for(const call of calls) assert.deepEqual(call,[
+    'https://api.github.com/repos/sbb123xiaohao/narrow-signal-code/releases/latest','error',true,
+  ]);
+  assert.deepEqual(await fs.readdir(dir),[]);
+  const noBrowser=desktopUpdates(signed,async()=>{throw new Error('not installed');});
+  await assert.rejects(noBrowser.action('releases'),{code:'update_open'});
+});
+
 test('signed updates validate archive bytes, activate, and roll back to the bundled release',async t=>{
   const dir=await temporary(t), pair=generateKeyPairSync('ed25519'), bytes=sourceKit();
   const publicKey=pair.publicKey.export({format:'pem',type:'spki'});
@@ -240,8 +304,11 @@ test('signed updates validate archive bytes, activate, and roll back to the bund
   const manager=new ReleaseManager({dir,bundled:'0.16.0',feed:'https://updates.example.invalid/index.json',publicKey,automatic:true,
     upstream:async url=>url.pathname==='/index.json'?Response.json({payload:payload.toString('base64'),signature}):
       new Response(validArchive?bytes:Buffer.alloc(bytes.length))});
+  const signed=updateControl(manager,()=>{});
+  assert.equal(desktopUpdates(signed,async()=>assert.fail('unexpected browser')),signed);
   signature=Buffer.alloc(64).toString('base64');
   await assert.rejects(manager.check(),{code:'update_verification'});
+  assert.equal(manager.status().checked,undefined);
   signature=good;
   validArchive=false;
   await assert.rejects(manager.download(),{code:'update_verification'});

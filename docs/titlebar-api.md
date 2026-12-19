@@ -31,7 +31,7 @@
 
 独立的 Solid Titlebar 组件接收导航与常用操作，WindowController 将四种窗口命令映射到当前 Electron BrowserWindow。隔离的 preload 只暴露限定接口，主进程检查当前窗口、主框架和本地服务来源。状态通过 Electron 窗口事件同步。浏览器访问工作区时不挂载窗口控制。拖动和边缘缩放交给窗口管理器。交互控件使用 no-drag。
 
-Windows 使用 Window Controls Overlay 保留系统最大化按钮命中区域，以支持 Windows 11 Snap Layouts。扩展可调按钮颜色和栏高，原生按钮字形、悬停样式和点击范围由系统处理。macOS 和 Linux 使用右上角客户端按钮，通过相同接口调用原生窗口管理和全屏。
+Windows 使用 Window Controls Overlay 保留系统最大化按钮命中区域，以支持 Windows 11 Snap Layouts。扩展可调按钮颜色和栏高，原生按钮字形、悬停样式和点击范围由系统处理。macOS 和 Linux 的右上角保留最小化、最大化或还原、关闭三个窗口按钮。默认标题栏不额外显示全屏按钮。片头全屏选项和已有的窗口命令仍可使用。
 
 ## 验证
 

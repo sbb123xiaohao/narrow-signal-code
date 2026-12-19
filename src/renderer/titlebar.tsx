@@ -1,5 +1,5 @@
 import { createEffect, createMemo, createSignal, For, onCleanup, onMount, Show, type JSX } from 'solid-js';
-import { Minus, Square, Copy, X, Search, Settings2, Star, Maximize, Minimize } from 'lucide-solid';
+import { Minus, Square, Copy, X, Search, Settings2, Star, Maximize } from 'lucide-solid';
 import type { InstalledPlugin } from '../shared/plugins.js';
 import type { Slot } from '../shared/titlebar.js';
 import type { WindowState } from '../shared/window-controller.js';
@@ -91,7 +91,6 @@ export function Titlebar(props:Props){
   return <header class="topbar" data-platform={host?.platform} data-fullscreen={state().fullscreen} data-layout={model().style.layout}
     style={{...appearance(), ...component('titlebar')}}>
     {props.start}<ComponentWidget name="titlebar" label={props.label('appearance')} />{slot('left')}{slot('center')}{slot('right')}{props.actions}
-    <Show when={host}><button class="bar-fullscreen" title={props.label('windowFullscreen')} aria-label={props.label('windowFullscreen')} aria-pressed={state().fullscreen} onClick={()=>host!.command('fullscreen')}>{state().fullscreen?<Minimize size={15}/>:<Maximize size={15}/>}</button></Show>
     <Show when={host && !native}><div ref={controls} class="window-buttons" style={appearance()} popover="manual" role="group" aria-label={props.label('windowControls')}>
       <button title={props.label('windowMinimize')} aria-label={props.label('windowMinimize')} onClick={()=>host!.command('minimize')}><Minus size={15}/></button>
       <button title={props.label(state().maximized?'windowRestore':'windowMaximize')} aria-label={props.label(state().maximized?'windowRestore':'windowMaximize')} onClick={()=>host!.command('maximize')}>{state().maximized?<Copy size={14}/>:model().style.icons==='corners'?<Maximize size={14}/>:<Square size={14}/>}</button>

@@ -50,8 +50,12 @@ export function GitPanel(props:Props){
     dialog.querySelector('.git-preview')?.scrollIntoView({block:'nearest'});
   });
   const inspect=(item:WorktreeInfo)=>perform(async()=>{
-    resetPreview();setTitle(item.branch);setTree(item);
-    setPreview(await request<GitPreview>('preview',{id:item.id}));
+    resetPreview();setTitle(item.branch);
+    const result=await request<GitPreview>('preview',{id:item.id});
+    const current=result.source && result.source!==item.head ? {...item,head:result.source} : item;
+    if(current!==item) setState(repo=>repo && {...repo,worktrees:repo.worktrees.map(row=>row.id===item.id?current:row)});
+    setTree(current);
+    setPreview(result);
     dialog.querySelector('.git-preview')?.scrollIntoView({block:'nearest'});
   });
   function confirm(name:string,fields:Record<string,unknown>,description:string){
@@ -115,7 +119,7 @@ export function GitPanel(props:Props){
         <div class="git-summary">
           <code>{repo().branch||'HEAD'} · {short(repo().head)||t('gitUnborn')}</code>
           <Show when={props.readOnly}><strong>{t('runLocked')}</strong></Show>
-          <Show when={repo().operation}><strong>{repo().operation}</strong></Show>
+          <Show when={repo().operation}><strong title={repo().operation}>{t('gitInProgress')}</strong></Show>
         </div>
         <Show when={pending()}>{action=>
           <div class="git-confirm" tabindex="-1">
@@ -134,8 +138,8 @@ export function GitPanel(props:Props){
             </For>
           </div>
           <div class="git-columns" classList={{'has-preview':!!preview()}}>
-            <section>
-              <Show when={tab()==='changes'}>
+            <Show when={tab()} keyed>{active=><section>
+              <Show when={active==='changes'}>
                 <h3>{t('gitWorking')}</h3>
                 <Show when={!repo().changes.length}><small>{t('gitClean')}</small></Show>
                 {files(repo().changes.filter(item=>item.changed),false)}
@@ -148,14 +152,14 @@ export function GitPanel(props:Props){
                       message()+'\n\n'+staged().map(file=>file.path).join('\n'))}>{t('git.commit')}</button>
                 </div>
               </Show>
-              <Show when={tab()!=='changes'}>
+              <Show when={active!=='changes'}>
                 <label>{t('gitNewBranch')}<input value={branch()} maxLength={128} onInput={e=>setBranch(e.currentTarget.value)}/></label>
                 <div class="agent-actions"><button class="button primary compact" disabled={blocked()||!branch().trim()||!repo().head}
                   onClick={()=>confirm(tab()==='branches'?'branch':'create',{branch:branch().trim()},
                     branch()+' · '+short(repo().head)+(tab()==='worktrees'?'\n'+t('gitTreeTip'):''))}>
                   {t(tab()==='branches'?'git.branch':'git.create')}</button></div>
               </Show>
-              <Show when={tab()==='branches'}>
+              <Show when={active==='branches'}>
                 <For each={repo().branches}>{name=>
                   <div class="agent-queued"><span>{name}</span><Show when={name!==repo().branch} fallback={<small>HEAD</small>}>
                     <button class="button quiet compact" disabled={blocked()} onClick={()=>confirm('switch',{branch:name},name)}>{t('git.switch')}</button>
@@ -163,7 +167,7 @@ export function GitPanel(props:Props){
                 <h3>{t('gitHistory')}</h3>
                 <For each={repo().history}>{row=><div class="agent-queued"><code>{short(row.id)}</code><span>{row.subject}</span></div>}</For>
               </Show>
-              <Show when={tab()==='worktrees'}>
+              <Show when={active==='worktrees'}>
                 <p class="hint">{t('gitTreeTip')}</p>
                 <For each={repo().worktrees}>{item=>
                   <div class="git-tree">
@@ -178,7 +182,7 @@ export function GitPanel(props:Props){
                   </div>}
                 </For>
               </Show>
-            </section>
+            </section>}</Show>
             <Show when={preview()}>{result=>
               <section class="git-preview">
                 <strong>{title()}</strong>

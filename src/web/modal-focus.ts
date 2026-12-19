@@ -47,6 +47,19 @@ export function focusDialog(dialog: HTMLDialogElement) {
   (dialog.querySelector<HTMLElement>('[autofocus]') ?? tabStops(dialog)[0] ?? dialog).focus({ preventScroll: true });
 }
 
+// Search and native validation focus the result immediately. Reveal all
+// ancestors at their final size so neither focus nor scrolling is clipped.
+export function revealForFocus(field: Element) {
+  let section = field.closest('details');
+  while (section) {
+    const current = section;
+    current.setAttribute('data-reveal', '');
+    current.open = true;
+    requestAnimationFrame(() => current.removeAttribute('data-reveal'));
+    section = current.parentElement?.closest('details') ?? null;
+  }
+}
+
 export function keepTabInDialog(event: KeyboardEvent, dialog: HTMLDialogElement) {
   if (event.key !== 'Tab' || event.altKey || event.ctrlKey || event.metaKey || event.defaultPrevented) return;
   const stops = tabStops(dialog);

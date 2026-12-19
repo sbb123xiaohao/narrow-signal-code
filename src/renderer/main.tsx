@@ -116,6 +116,8 @@ function Main() {
   const [fileQuery, setFileQuery] = createSignal('');
   const [selectedFile, setSelectedFile] = createSignal('');
   const [source, setSource] = createSignal('');
+  const narrow = matchMedia('(max-width: 780px)');
+  const [narrowLayout, setNarrowLayout] = createSignal(narrow.matches);
   const [mobileNav, setMobileNav] = createSignal(false);
   const [sidebarHidden, setSidebarHidden] = createSignal(false);
   let navigationToggle: HTMLButtonElement | undefined;
@@ -587,7 +589,19 @@ function Main() {
     }
   }
 
+  // The new layout can be clickable before the browser delivers the media query change.
+  function syncNavigationLayout() {
+    setNarrowLayout(narrow.matches);
+    if (!narrow.matches) setMobileNav(false);
+  }
+
+  function toggleSidebar() {
+    syncNavigationLayout();
+    setSidebarHidden(value => !value);
+  }
+
   function openNavigation() {
+    syncNavigationLayout();
     setMobileNav(true);
     requestAnimationFrame(() => { if (mobileNav()) navigationClose?.focus(); });
   }
@@ -718,10 +732,8 @@ function Main() {
 
   onMount(() => {
     setLang(lang());
-    const narrow = matchMedia('(max-width: 780px)');
-    const closeMobileNavigation = () => setMobileNav(false);
-    narrow.addEventListener('change', closeMobileNavigation);
-    onCleanup(() => narrow.removeEventListener('change', closeMobileNavigation));
+    narrow.addEventListener('change', syncNavigationLayout);
+    onCleanup(() => narrow.removeEventListener('change', syncNavigationLayout));
     const stopWatchingComposition = watchShortcutComposition();
     onCleanup(stopWatchingComposition);
     document.addEventListener('keydown', handleKeys);
@@ -813,7 +825,7 @@ function Main() {
       search={openPalette} settings={()=>void openPreferences()} start={
         <div class="topbar-start">
           <button class="icon-button desktop-menu" title={say('sessions')} aria-label={say('sessions')}
-            aria-controls="workspace-navigation" aria-expanded={!sidebarHidden()} onClick={() => setSidebarHidden(value => !value)}>
+            aria-controls="workspace-navigation" aria-expanded={!sidebarHidden()} onClick={toggleSidebar}>
             <PanelLeft size={16} aria-hidden="true" />
           </button>
           <button ref={navigationToggle} class="icon-button mobile-menu" title={say('sessions')} aria-label={say('sessions')}
@@ -833,7 +845,8 @@ function Main() {
         </div>
       } />
 
-    <aside id="workspace-sidebar" class="sidebar" style={component('sidebar')} aria-label={say('workspace')}>
+    <aside id="workspace-sidebar" class="sidebar" style={component('sidebar')} aria-label={say('workspace')}
+      inert={narrowLayout() && !mobileNav()}>
       <nav class="activity-rail" aria-label={say('workspace')}>
         <button class="rail-button" title={say('sessions')} aria-label={say('sessions')}
           aria-pressed={!panel() && !todoOpen() && !pageKey()} onClick={() => { setPageKey(''); setPanel(null); setTodoOpen(false); setSidebarHidden(false); }}>
@@ -868,7 +881,7 @@ function Main() {
           aria-keyshortcuts={binding('openPreferences') ?? undefined}><Settings2 size={19} aria-hidden="true" /></button>
       </nav>
 
-      <div id="workspace-navigation" class="sidebar-content">
+      <div id="workspace-navigation" class="sidebar-content" inert={!narrowLayout() && sidebarHidden()}>
         <ComponentWidget name="sidebar" label={say('workspace')} />
         <div class="sidebar-top">
           <div class="core-switch" data-active={core()} role="group" aria-label={say('workspace')}>

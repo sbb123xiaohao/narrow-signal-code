@@ -1,8 +1,7 @@
 import { workspace } from './state.js';
 import { mediaSlots, personalAsset, petPlugins, petSourceKey, pref } from './appearance.js';
-import type { MediaSlot } from './appearance.js';
 import { t } from './i18n.js';
-import { E, api, btn, core, opts, projectId } from './ui.js';
+import { E, api, btn, core, icon, opts, projectId } from './ui.js';
 import type { LoginStartupStatus } from '../shared/contracts.js';
 import {readRelease,releasePanel} from './updates.js';
 import type {} from '../shared/window-controller.js';
@@ -40,35 +39,51 @@ export async function setBackgroundScheduler(enabled:boolean) {
   scheduler=await api<LoginStartupStatus>('desktop/scheduler',{enabled});
 }
 
-function toggle(label:string,enabled:boolean,action:string,value='') {
-  return `<label class="preference-row preference-switch"><span>${E(t(label))}</span>
+function toggle(label:string,enabled:boolean,action:string,value='',symbol='',hint='') {
+  return `<label class="preference-row preference-switch">
+    <span>${symbol?icon(symbol,17):''}<span class="preference-label">${E(t(label))}
+      ${hint?`<small>${E(t(hint))}</small>`:''}</span></span>
     <input type="checkbox" role="switch" data-act="${action}" data-v="${value}" ${enabled?'checked':''}></label>`;
 }
-function picker(slot:MediaSlot,label:string) {
-  const media=personalAsset(slot), rule=mediaSlots[slot];
-  return `<div class="personal-media preference-row">
-    <div><strong>${t(label)}</strong><small>${E(media?.name||rule.format+' / '+rule.limit+' MiB')}</small></div>
-    <div class="actions">${btn('personal-upload',t('choose'),'files','btn',slot)}${media?btn('personal-remove',t('remove'),'close','btn',slot):''}</div>
+
+function introPicker() {
+  const media=personalAsset('intro'), rule=mediaSlots.intro;
+  return `<div class="preference-media preference-row">
+    <span>${icon('picture',17)}<span class="preference-label"><strong>${E(t('introVisual'))}</strong>
+      <small>${E(media?.name||rule.format+' / '+rule.limit+' MiB')}</small></span></span>
+    <div class="actions">
+      ${btn('intro-preview',t('introPreview'),'play')}
+      ${btn('personal-upload',t('choose'),'folder','btn','intro')}
+      ${media?btn('personal-remove',t('remove'),'close','btn','intro'):''}
+    </div>
   </div>`;
 }
+
 export function personalization() {
-  return `<div class="personal-settings"><h3>${t('personalization')}</h3>
-    ${startup.supported?`<div class="personal-section" id="login-settings">
-      ${toggle('loginStartup',startup.enabled,'login-startup')}
-      ${startup.needsUpdate?`<p class="hint">${t('startupPathChanged')}</p>${btn('update-startup',t('startupUpdatePath'),'refresh')}`:''}
-    </div>`:''}
-    ${scheduler.supported||scheduler.enabled?`<section class="personal-section" id="background-scheduler">
-      ${toggle('backgroundScheduler',scheduler.enabled,'background-scheduler')}
-      <p class="hint">${E(t('backgroundSchedulerHelp'))}</p>
-      ${scheduler.needsUpdate?`<p class="hint">${E(t('backgroundSchedulerRepair'))}</p>${btn('repair-scheduler',t('refresh'),'refresh')}`:''}
-    </section>`:''}
-    <div class="preference-row"><span>${E(t('reminders'))}</span>${btn('reminders',t('manageReminders'),'clock','btn')}</div>
-    <section class="personal-section" aria-label="${t('startupIntro')}">
-      ${toggle('startupIntro',pref('intro')==='on','personal-toggle','intro')}
-      ${window.nuvoraWindow?.introFullscreen ? toggle('introFullscreen',pref('introFullscreen')==='on','personal-toggle','introFullscreen') : ''}
-      ${picker('intro','introVisual')}
-      ${btn('intro-preview',t('introPreview'),'arrow')}
-      ${toggle('startupGreeting',pref('greeting')==='on','personal-toggle','greeting')}
+  return `<div class="personal-settings personal-preferences">
+    <div class="preferences-page-heading"><h3>${E(t('personalization'))}</h3></div>
+    <section class="preferences-section" aria-labelledby="startup-heading">
+      <h4 id="startup-heading">${E(t('startupAndReminders'))}</h4>
+      <div class="general-group">
+        ${startup.supported?`<div id="login-settings">
+          ${toggle('loginStartup',startup.enabled,'login-startup','','power')}
+          ${startup.needsUpdate?`<div class="personal-repair"><p class="hint">${E(t('startupPathChanged'))}</p>${btn('update-startup',t('startupUpdatePath'),'refresh')}</div>`:''}
+        </div>`:''}
+        ${scheduler.supported||scheduler.enabled?`<div id="background-scheduler">
+          ${toggle('backgroundScheduler',scheduler.enabled,'background-scheduler','','clock','backgroundSchedulerHelp')}
+          ${scheduler.needsUpdate?`<div class="personal-repair"><p class="hint">${E(t('backgroundSchedulerRepair'))}</p>${btn('repair-scheduler',t('refresh'),'refresh')}</div>`:''}
+        </div>`:''}
+        <div class="preference-row"><span>${icon('bell',17)}${E(t('reminders'))}</span>${btn('reminders',t('manageReminders'),'chev')}</div>
+      </div>
+    </section>
+    <section class="preferences-section" aria-labelledby="intro-heading">
+      <h4 id="intro-heading">${E(t('introSettings'))}</h4>
+      <div class="general-group">
+        ${toggle('startupIntro',pref('intro')==='on','personal-toggle','intro','motion')}
+        ${window.nuvoraWindow?.introFullscreen ? toggle('introFullscreen',pref('introFullscreen')==='on','personal-toggle','introFullscreen','display') : ''}
+        ${introPicker()}
+        ${toggle('startupGreeting',pref('greeting')==='on','personal-toggle','greeting','appearance')}
+      </div>
     </section>
     ${releasePanel()}
   </div>`;

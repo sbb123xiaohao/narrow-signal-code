@@ -9,7 +9,7 @@ npm ci
 npm run build
 npm run package:source
 NUVORA_RELEASE_SIGNING_KEY_FILE=/path/to/release-private.pem \
-  npm run release:stage -- release/narrow-signal-code-1.3.0-complete.zip release/feed
+  npm run release:stage -- release/narrow-signal-code-1.3.1-complete.zip release/feed
 ```
 
 可在命令末尾追加同版本的桌面文件路径。发布目录含 `manifest.json`、源码 ZIP、`release-public.pem` 与 SHA-256 校验表。先上传对应版本的制品，再替换 HTTPS 上的 `manifest.json`。每个版本的文件名和内容固定。私钥保存在发布机器，客户端配置发布清单 URL 和公钥。一次项目发布也可以仅在内部 HTTPS 服务上完成。
@@ -50,7 +50,7 @@ NUVORA_RELEASE_SIGNING_KEY_FILE=/path/to/release-private.pem \
 0.19.4 起修复首次图形安装时，新目录尚不存在却被判为无效路径的问题。Native validation 会用 [图形向导回归](../tests/windows-installer-ui.ps1) 实际点击欢迎、目录、快捷方式和完成页面，再验证自定义路径、快捷方式、保留数据升级及卸载。仅运行 `/S` 不会经过目录页面，无法覆盖这个问题。可在未安装本应用的 Windows 测试环境执行：
 
 ```powershell
-./tests/windows-installer-ui.ps1 -Setup ./release/narrow-signal-code-1.3.0-windows-x64-setup.exe -InstallDirectory "$env:LOCALAPPDATA\Narrow Signal Installer Tests\新目录\Narrow Signal"
+./tests/windows-installer-ui.ps1 -Setup ./release/narrow-signal-code-1.3.1-windows-x64-setup.exe -InstallDirectory "$env:LOCALAPPDATA\Narrow Signal Installer Tests\新目录\Narrow Signal"
 ```
 
 该命令要求目标目录尚不存在；测试后应用保持安装，可继续验证并使用目标目录中的卸载程序清理。

@@ -186,7 +186,8 @@ try {
   await desktopSidebarToggle.click();
   await page.locator('.app-frame.nav-collapsed').waitFor();
   assert.equal(await page.locator('.activity-rail').isVisible(), true);
-  assert.equal(await page.locator('.sidebar-content').isVisible(), false);
+  assert.equal(await page.locator('.sidebar-content').evaluate(el=>el.inert), true);
+  await page.locator('.sidebar-content').waitFor({state:'hidden'});
   await desktopSidebarToggle.click();
   await page.locator('.sidebar-content').waitFor();
   checks.push('work has one upper-right TODO with completion progress, narrow keyboard dismissal, themed surfaces and settings entry points');

@@ -1,4 +1,4 @@
-import {knownPreferences,interfaceLanguage,openPreferences,whileResponseIsHeld} from './browser-preferences.mjs';
+import {knownPreferences,interfaceLanguage,openPreferences,openUsageSummary,whileResponseIsHeld} from './browser-preferences.mjs';
 import assert from 'node:assert/strict';
 import fs from 'node:fs/promises';
 import os from 'node:os';
@@ -98,10 +98,69 @@ try {
       await screenshot('settings-narrow.png');
     }
     await close();
-    if(viewport.width<780){await page.locator('.mobile-close').click();await page.waitForFunction(()=>document.querySelector('.sidebar').getBoundingClientRect().right<=0);}
+    if(viewport.width<780){
+      const result=await page.evaluate(()=>{
+        const sidebar=document.querySelector('.sidebar'),scrim=document.querySelector('.mobile-scrim');
+        document.querySelector('.mobile-close').click();
+        return {inert:sidebar.inert,closing:getComputedStyle(sidebar).visibility,
+          scrim:getComputedStyle(scrim).pointerEvents,fade:scrim.getAnimations().some(a=>a.transitionProperty==='opacity'),
+          focus:document.activeElement.matches('.mobile-menu')};
+      });
+      assert.deepEqual(result,{inert:true,closing:'visible',scrim:'none',fade:true,focus:true});
+      await page.locator('.sidebar').waitFor({state:'hidden'});
+    }
   }
   checks.push('settings frame remains fixed during provider and model selection and scrolling at three viewport sizes');
   await page.setViewportSize({width:1440,height:900});
+  const toggleNavigation=()=>page.evaluate(()=>{
+    const frame=document.querySelector('.app-frame'),content=document.querySelector('.sidebar-content');
+    document.querySelector('.desktop-menu').click();
+    return {inert:content.inert,visible:getComputedStyle(content).display!=='none',
+      moving:frame.getAnimations().some(a=>a.transitionProperty==='--sidebar-open')};
+  });
+  const settleNavigation=()=>page.waitForFunction(()=>!document.querySelector('.app-frame').getAnimations().some(a=>a.transitionProperty==='--sidebar-open'));
+  const sidebar=page.locator('.sidebar'),rail=page.locator('.activity-rail');
+  const openWidth=(await sidebar.boundingBox()).width;
+  assert.deepEqual(await toggleNavigation(),{inert:true,visible:true,moving:true});
+  assert.equal(await sidebar.evaluate(el=>el.inert),false,'the activity rail stays interactive after widening');
+  await settleNavigation();
+  assert.equal((await sidebar.boundingBox()).width,(await rail.boundingBox()).width);
+  assert.deepEqual(await toggleNavigation(),{inert:false,visible:true,moving:true});
+  await settleNavigation();
+  assert.equal((await sidebar.boundingBox()).width,openWidth);
+  const handle=sidebar.locator('.resize-handle');
+  await handle.press('ArrowRight');
+  assert.equal((await sidebar.boundingBox()).width,openWidth+12);
+  const grip=await handle.boundingBox();
+  await page.mouse.move(grip.x+3,grip.y+24);
+  await page.mouse.down();
+  await page.mouse.move(grip.x-9,grip.y+24);
+  assert.equal((await sidebar.boundingBox()).width,openWidth,'dragging must follow the pointer immediately');
+  await page.mouse.up();
+  checks.push('navigation slides in both directions, releases focus on close and resizes without delay');
+  const budgetRoute='**/api/prompt/context*';
+  await page.route(budgetRoute,route=>route.fulfill({json:{
+    localLimit:true,model:'Example',blocker:'history',inputLimit:768,window:1024,estimatedInput:850,hasText:true,
+    parts:{instructions:20,draft:30,history:800,retainedHistory:800,files:0,attachments:0}
+  }}),{times:1});
+  await openUsageSummary(page);
+  await page.locator('.usage-summary [data-act=context-budget]').click();
+  await page.locator('#context-budget [data-act=settings]').click();
+  await modal.locator('#general-form [name=trim]:focus').waitFor();
+  assert.equal(await modal.locator('[name=trim]').isChecked(),false);
+  await close();
+  checks.push('overlong history links to the correct preference without turning it on');
+  const menuMotion=()=>page.evaluate(()=>['workspace-tools','composer-options','composer-approval-options'].map(id=>{
+    const menu=document.getElementById(id);
+    menu.showPopover();
+    const open=getComputedStyle(menu).transitionDuration;
+    menu.hidePopover();
+    return {open,closed:getComputedStyle(menu).pointerEvents};
+  }));
+  for(const item of await menuMotion()){
+    assert.match(item.open,/[1-9]/);
+    assert.equal(item.closed,'none','closing menus must immediately release the controls beneath');
+  }
   await open();
   const search = modal.locator('#preferences-search');
   const motion = modal.locator('[name=motion]');
@@ -118,9 +177,15 @@ try {
   await search.press('Enter');
   assert.equal(await modal.locator('[data-act=background]:focus').count(),1);
   assert.equal(await motion.isChecked(),draft,'same-page search must retain the draft');
+  await search.fill('skip older messages');
+  await search.press('Enter');
+  assert.equal(await modal.locator('[name=trim]:focus').count(),1);
+  assert.match(await modal.locator('label:has([name=trim]) small').innerText(),/full conversation stays saved/);
   await search.fill('ssh');
   await search.press('Enter');
   assert.equal(await modal.locator('.general-connections[open] #cloud-conn-endpoint:focus').count(),1);
+  await modal.locator('.general-connections:not([data-reveal])').waitFor();
+  assert.match(await modal.locator('.general-connections').evaluate(el=>getComputedStyle(el,'::details-content').transitionDuration),/[1-9]/);
   await search.fill('agent loop');
   await search.press('Enter');
   await modal.locator('#runtime-components-form select[name=agentLoop]:focus').waitFor();
@@ -142,6 +207,7 @@ try {
   await windowsPage.route('**/api/workspace*',async route=>{
     const response=await route.fetch();
     const json=await response.json();
+    json.boot.webSearchAvailable=false;
     json.boot.connections=connections;
     json.boot.restrictedCommands.platform='windows';
     await route.fulfill({response,json});
@@ -156,6 +222,19 @@ try {
   if (await windowsPage.locator('.mobile-menu').isVisible()) await windowsPage.locator('.mobile-menu').click();
   await openPreferences(windowsPage);
   const settingsSearch=windowsPage.locator('#preferences-search');
+  const setup=windowsPage.locator('.search-setup');
+  assert.equal(await setup.locator('.hint').isVisible(),false);
+  await setup.locator('summary').focus();
+  await windowsPage.keyboard.press('Space');
+  await setup.locator('.hint').waitFor();
+  assert.match(await setup.locator('.hint').textContent(),/BRAVE_SEARCH_API_KEY/);
+  assert.match(await setup.locator('.setup-status svg').evaluate(el=>getComputedStyle(el).transitionDuration),/[1-9]/);
+  await windowsPage.keyboard.press('Space');
+  await setup.locator('.hint').waitFor({state:'hidden'});
+  await settingsSearch.fill(await setup.locator('summary > span').first().innerText());
+  await settingsSearch.press('Enter');
+  await setup.locator('summary:focus').waitFor();
+  assert.ok(await setup.locator('.hint').isVisible());
   await settingsSearch.fill('wsl');
   assert.equal(probes,0,'opening or filtering settings must not probe WSL');
   await settingsSearch.press('Enter');
@@ -318,9 +397,16 @@ try {
     await page.locator('#general-form button.primary').click();await modal.waitFor({state:'hidden'});
   }
   async function instantPanel(){
+    assert.deepEqual(await toggleNavigation(),{inert:true,visible:false,moving:false});
+    assert.deepEqual(await toggleNavigation(),{inert:false,visible:true,moving:false});
     await page.locator('[data-feature=files]').click();await page.locator('.context-panel').waitFor();
     const exit=await page.evaluate(()=>{document.querySelector('.panel-heading button').click();return Boolean(document.querySelector('.context-panel'));});
     assert.equal(exit,false,'Reduced-motion closing must not wait for animation');
+    for (const menu of await menuMotion()) assert.equal(menu.open,'0s');
+    await open();await tab('general');
+    assert.equal(await modal.locator('.general-connections').evaluate(el=>getComputedStyle(el,'::details-content').transitionDuration),'0s');
+    assert.equal(await modal.locator('[name=motion]').evaluate(el=>getComputedStyle(el,'::after').transitionDuration),'0s');
+    await close();
   }
   await setMotion(false);await instantPanel();
   assert.equal(await page.locator('.core-switch').evaluate(node=>getComputedStyle(node,'::before').transitionDuration),'0s');

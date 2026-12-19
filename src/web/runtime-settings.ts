@@ -14,6 +14,7 @@ export function runtimeSettings() {
   const overview = getOver();
   return `<form id="runtime-components-form" class="preferences-form">
     <div class="preferences-page-heading"><h3>${E(t('runtimeComponents'))}</h3></div>
+    <p class="hint">${E(t('runtimeDefaultHelp'))}</p>
     <section class="preferences-section">
       ${runtimeOptions().map(kind => {
         const service = isServiceKind(kind);

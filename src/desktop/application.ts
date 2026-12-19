@@ -19,6 +19,7 @@ import type { DesktopTrial } from './release-startup.js';
 import { openProjectTerminal } from './project-terminal.js';
 import { desktopShortcutPreferences } from './shortcut-preferences.js';
 import { desktopPet } from './desktop-pet.js';
+import { desktopUpdates } from './updates.js';
 
 export async function startDesktop(releases: ReleaseManager, trial?:DesktopTrial, bundledSchema=workspaceSchemaVersion) {
   const scheduled=process.argv.includes('--schedule-tick');
@@ -37,7 +38,7 @@ export async function startDesktop(releases: ReleaseManager, trial?:DesktopTrial
   let foreground=!scheduled;
   let healthy=!trial;
   let autoPoll:ReturnType<typeof setInterval>|undefined;
-  const updater=updateControl(releases,rollback=>{
+  const signedUpdates=updateControl(releases,rollback=>{
     const args=process.argv.slice(1).filter(arg => !/^--(?:rollback-release|schedule-tick|schedule-home=)/.test(arg));
     app.relaunch({args:rollback?[...args,'--rollback-release']:args});
     app.quit();
@@ -48,6 +49,7 @@ export async function startDesktop(releases: ReleaseManager, trial?:DesktopTrial
     if(workspaceSchemas(workspace).some(value=>value!==null&&value>schema))
       throw new Problem(409,'update_schema');
   });
+  const updater=desktopUpdates(signedUpdates,url=>shell.openExternal(url));
   const backgroundError=(error:unknown)=>console.error('Narrow Signal background task failed',error instanceof Error?error.message:'');
   const pet = desktopPet(app.getPath('userData'), () => {
     if (!main && !opening) { void show(true).catch(backgroundError); return; }

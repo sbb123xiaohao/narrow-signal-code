@@ -8,7 +8,8 @@ import {randomUUID} from 'node:crypto';
 import {DatabaseSync} from 'node:sqlite';
 import {startServer} from '../dist/server/http.js';
 import {scheduleTick} from '../dist/server/schedule-tick.js';
-import {defaults} from '../dist/server/store.js';
+import {defaults,Store} from '../dist/server/store.js';
+import {beforeHook,hookHistory} from '../dist/server/agent-hooks.js';
 import {generate,models} from '../dist/server/providers.js';
 import {extract,fit} from '../dist/server/assistant.js';
 import {readSource} from '../dist/server/files.js';
@@ -4081,6 +4082,36 @@ test('parallel read-only investigations isolate scope, trace costs and allow ind
   assert.equal((await action('list')).length,2);
 });
 
+test('built-in activity is bounded, private, scoped and cannot interrupt a completed action',async t=>{
+  const dir=fs.mkdtempSync(path.join(os.tmpdir(),'nuvora-activity-'));
+  const store=await Store.open(path.join(dir,'history.sqlite'));
+  t.after(()=>{store.db.close();fs.rmSync(dir,{recursive:true,force:true});});
+  const project=store.openProject(dir).id;
+  const session=store.session(project,'First'), other=store.session(project,'Second');
+  const rows=()=>hookHistory(store,project,session,true);
+  beforeHook(store,project,'git',{session,action:'status'})('done');
+  beforeHook(store,project,'git',{session,action:'preview'})('done');
+  beforeHook(store,project,'git',{session,action:'diff'})('done');
+  beforeHook(store,project,'model',{session:other,model:'private-model'})('done');
+  assert.deepEqual(rows(),[]);
+  beforeHook(store,project,'tool',{session,tool:'private-tool',program:'private-program'})('private error details');
+  beforeHook(store,project,'edit',{session,action:'undo',paths:['private-file']})('done');
+  beforeHook(store,project,'git',{session,action:'commit',paths:['private-file']})('done');
+  assert.deepEqual(rows().map(row=>[row.event,row.note,row.decision]),[
+    ['git.after','git.commit','done'],['edit.after','edit.undo','done'],['tool.after',null,'failed'],
+  ]);
+  assert.doesNotMatch(JSON.stringify(rows()),/private/);
+  assert.deepEqual(hookHistory(store,project,session),[]);
+  store.tx(()=>{
+    for(let i=0;i<210;i++)beforeHook(store,project,'model',{session})('done');
+  });
+  assert.equal(rows().length,60);
+  assert.equal(store.db.prepare('SELECT count(*) AS n FROM hook_events WHERE project=?').get(project).n,200);
+  const finish=beforeHook(store,project,'edit',{session,action:'apply'});
+  store.db.prepare('DELETE FROM sessions WHERE id=?').run(session);
+  assert.doesNotThrow(()=>finish('done'));
+  assert.deepEqual(rows(),[]);
+});
 test('user-selected lifecycle hooks veto before writes, compose service dependencies and never grant approval',async t=>{
   const fx=await fixture(t),session=fx.sid;
   const sample=JSON.parse(fs.readFileSync(new URL('../docs/examples/agent-guards.json',import.meta.url)));
@@ -4091,6 +4122,7 @@ test('user-selected lifecycle hooks veto before writes, compose service dependen
   `}});
   const select=selections=>fx.api('plugin/runtime',{selections});
   const events=()=>fx.api('agent/hooks',{session});
+  const activity=()=>fx.api('agent/hooks',{session,includeBuiltIn:true});
   const view=()=>fx.api('session?id='+session);
   const edit=fenced('Proposal',{edits:[{path:'generated/test.txt',content:'secret-file-body'}]});
   const call=fenced('Read',{plugins:[{plugin:workspaceToolSource,tool:'read-lines',args:{path:'README.md'}}]});
@@ -4107,6 +4139,7 @@ test('user-selected lifecycle hooks veto before writes, compose service dependen
   okEnd(await frames(await send(fx,'plan')));
   assert.equal((await view()).pluginCalls.at(-1).error,'hook_denied');
   const rows=await events();
+  assert.deepEqual(await activity(),rows,'selecting a hook replaces the built-in observer');
   for (const event of ['run.before','run.after','model.before','model.after','edit.before','tool.before'])assert.ok(rows.some(row=>row.event===event),event);
   assert.doesNotMatch(JSON.stringify(rows),/secret-file-body|keep request private/);
   assert.ok(rows.some(row=>row.decision==='deny' && row.note==='No read'));
@@ -4124,10 +4157,17 @@ test('user-selected lifecycle hooks veto before writes, compose service dependen
   await fx.api('settings',{approval:'manual'});
   okEnd(await frames(await send(fx,'plan')));
   assert.equal((await events()).length,count);
+  const local=(await activity()).filter(row=>!row.provider);
+  assert.deepEqual(local.map(row=>row.event),['run.after','model.after']);
+  assert.ok(local.every(row=>!row.note));
+  assert.doesNotMatch(JSON.stringify(local),/README|generated|secret-file-body|keep request private/);
   assert.equal((await view()).pluginCalls.at(-1).status,'pending');
   const id=(await view()).pluginCalls.at(-1).id;
   await fx.api('plugin/call',{session,id,action:'once'});
   assert.equal((await view()).control.run.status,'ready');
+  assert.equal((await activity())[0].event,'tool.after');
+  await fx.api('session/clear',{session});
+  assert.deepEqual(await activity(),[]);
 });
 test('language service is independently replaceable and context ranking cannot fabricate remembered facts',async t=>{
   const fx=await fixture(t),session=fx.sid;

@@ -2,8 +2,8 @@
   "format": "nuvora-plugin-v2",
   "id": "agent-guards",
   "name": "Review guard · 变更守卫",
-  "version": "1.0.0",
-  "description": "Block writes to generated/ and delegate extra decisions to an optional service. 阻止写入 generated/，可组合额外的审核服务。",
+  "version": "1.0.1",
+  "description": "Choose this under Agent hooks to block writes to generated/. An optional review service can add rules. Disable to return to built-in activity history. 在「Agent 钩子」中选择后，阻止写入 generated/。可搭配审核服务增加规则，停用后恢复内置任务记录。",
   "modes": [
     "plan",
     "build"

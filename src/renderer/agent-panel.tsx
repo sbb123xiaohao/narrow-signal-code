@@ -1,9 +1,52 @@
-import {createEffect,createSignal,For,onCleanup,Show} from 'solid-js';
-import {Gauge,LockKeyhole,X} from 'lucide-solid';
+import {createEffect,createResource,createSignal,For,onCleanup,Show} from 'solid-js';
+import {ChevronRight,Gauge,History,LockKeyhole,X} from 'lucide-solid';
 import type {AgentControl,AgentInput,AgentLimit,AgentRun} from '../shared/contracts.js';
 import {showDialog} from '../web/modal-focus.js';
 import {api} from '../web/ui.js';
-import {t} from '../web/i18n.js';
+import {lang,t} from '../web/i18n.js';
+
+type HookRow={created:number;provider:string;event:string;decision:string;note?:string};
+
+const activityStatus:Record<string,string>={
+  deny:'hookDenied', continue:'hookContinue', done:'hookDone', review:'run.review', truncated:'hookTruncated',
+  cancelled:'inv.cancelled', tool_cancelled:'inv.cancelled', isolated_timeout:'check.timeout',
+  permission_denied:'run.blocked', failed:'check.failed', isolated_exit:'check.failed',
+};
+
+function activityLabel(item:HookRow) {
+  const [phase,when]=item.event.split('.');
+  const key=!item.provider && item.note ? item.note : 'hook.'+phase;
+  const name=t(key), decision=item.decision;
+  let result=activityStatus[decision];
+  if (decision==='error') result=when==='before'?'hookError':'hookAfterError';
+  if (phase==='run' && when==='after' && t('run.'+decision)!=='run.'+decision) result='run.'+decision;
+  return (name===key?t('hookEvents'):name)+' · '+t(result||'hookInvalid');
+}
+
+function TaskActivity(props:{session:string;open:boolean;run?:AgentRun}) {
+  const [expanded,setExpanded]=createSignal(false);
+  const [events,{refetch}]=createResource(
+    ()=>props.open && expanded() && [props.session,props.run?.id,props.run?.steps,props.run?.status].join('|'),
+    ()=>api<HookRow[]>('agent/hooks',{session:props.session,includeBuiltIn:true}).catch(()=>null)
+  );
+  return <details class="agent-audit" onToggle={event=>setExpanded(event.currentTarget.open)}>
+    <summary><History size={15} aria-hidden="true"/>{t('hookEvents')}<ChevronRight size={15} aria-hidden="true"/></summary>
+    <div class="activity-list" aria-busy={events.loading}>
+      <Show when={!events.loading} fallback={<small role="status">{t('loading')}</small>}>
+        <Show when={events()!==null} fallback={<div><small>{t('hookLoadFailed')}</small>
+          <button class="button quiet compact" onClick={()=>void refetch()}>{t('retry')}</button></div>}>
+          <For each={events()||[]} fallback={<small>{t('hookEmpty')}</small>}>{item=>
+            <div class="activity-row">
+              <strong>{activityLabel(item)}</strong>
+              <small>{new Date(item.created).toLocaleString(lang())} · {item.provider||t('runtimeDefault')}</small>
+              <Show when={item.provider && item.note}><span>{item.note}</span></Show>
+            </div>}
+          </For>
+        </Show>
+      </Show>
+    </div>
+  </details>;
+}
 
 export function runSummary(run:AgentRun) {
   return [t('run.'+run.status),run.steps+'/'+run.limit.steps+' '+t('runSteps'),
@@ -22,12 +65,6 @@ export function AgentPanel(props:Props){
   const readOnly=()=>props.state?.readOnly===true;
   const active=()=>run()?.status==='running' && props.busy;
   const [open,setOpen]=createSignal(false);
-  type HookRow={created:number;provider:string;event:string;decision:string;note?:string};
-  const [events,setEvents]=createSignal<HookRow[]>([]);
-  async function history(){
-    try {setEvents(await api<HookRow[]>('agent/hooks',{session:props.session}));}
-    catch (e) {setError((e as Error).message);}
-  }
   let detached=false,seq=0;
   onCleanup(()=>{detached=true;});
   async function send(action:string,fields:Record<string,unknown>={}){
@@ -69,6 +106,7 @@ export function AgentPanel(props:Props){
       </header>
       <Show when={run()}>{item=><div class="agent-goal"><strong>{item().goal}</strong>
         <div role="status">{runSummary(item())}</div></div>}</Show>
+      <TaskActivity session={props.session} open={open()} run={run()}/>
       <label class="agent-toggle"><input type="checkbox" checked={readOnly()} disabled={saving()||props.busy && readOnly()}
         onChange={e=>{const value=e.currentTarget.checked;e.currentTarget.checked=readOnly();void configure(value);}}/>
         <span>{t('runLock')}<small>{t('runLockHelp')}</small></span>
@@ -97,14 +135,6 @@ export function AgentPanel(props:Props){
         </For>
       </div>
       <small>{t('runLimitsHelp')}</small>
-      <details class="agent-audit" onToggle={event=>{if(event.currentTarget.open) void history();}}>
-        <summary>{t('hookEvents')}</summary>
-        <For each={events()} fallback={<small>{t('hookEmpty')}</small>}>{item=>
-          <div><code>{item.event} · {item.decision}</code>
-            <small>{new Date(item.created).toLocaleString()} · {item.provider}</small>
-            <Show when={item.note}><span>{item.note}</span></Show></div>}
-        </For>
-      </details>
       <Show when={error()}><p role="alert">{error()}</p></Show>
       <div class="agent-actions agent-save"><button class="button primary compact" disabled={props.busy||saving()} onClick={()=>void configure(readOnly(),limit())}>{t('save')}</button></div>
     </dialog>

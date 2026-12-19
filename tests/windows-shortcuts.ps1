@@ -39,3 +39,17 @@ foreach ($obsolete in @('Narrow Signal Reminders.lnk', 'Narrow Signal Code.lnk')
     $file = Join-Path $programs $obsolete
     if ((Test-Path $file) -and (Get-ShortcutItem $file).GetLink.Path -eq $target) { throw "Duplicate shortcut $file" }
 }
+
+# In the installer build job NSIS is available. Exercise the exact cleanup
+# macro against disposable links without changing the installed shortcuts.
+if ($env:NUVORA_MAKENSIS) {
+    $check = Join-Path ([IO.Path]::GetTempPath()) ("ns-shortcuts-" + [Guid]::NewGuid().ToString('N') + ".exe")
+    try {
+        & $env:NUVORA_MAKENSIS /WX /V2 /INPUTCHARSET UTF8 "/DOUT_EXE=$check" "$PSScriptRoot/windows-shortcut-cleanup.nsi"
+        if ($LASTEXITCODE -ne 0) { throw 'Could not compile the shortcut ownership test.' }
+        $result = Start-Process -FilePath $check -PassThru -Wait
+        if ($result.ExitCode -ne 0) { throw "Shortcut ownership test failed ($($result.ExitCode))." }
+    } finally {
+        if (Test-Path -LiteralPath $check) { Remove-Item -LiteralPath $check }
+    }
+}

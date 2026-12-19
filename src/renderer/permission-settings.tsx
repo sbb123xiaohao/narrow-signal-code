@@ -153,8 +153,8 @@ export function PermissionSettings(props: Props) {
         <h3>{props.tr('permissions', '权限与沙箱')}</h3>
         <p class="hint">
           {snapshot()?.core === 'daily'
-            ? say('permIntroDaily', '日常核心仅访问手动上传的附件与日常可用工具，无项目文件改动权限。')
-            : say('permIntroWork', '展示当前核心生效的能力边界、工具权限规则、临时授权与脱敏审批记录。')}
+            ? say('permIntroDaily', '日常空间只能使用你添加的附件和这里可用的工具，无法修改项目文件。')
+            : say('permIntroWork', '查看哪些文件和工具可以使用，设置何时需要你确认，或撤销临时授权。')}
         </p>
       </div>
 
@@ -338,7 +338,7 @@ export function PermissionSettings(props: Props) {
                     </section>
 
                     <section class="permission-block">
-                      <h4>{say('permNetworkTitle', '模型连接与工具联网（独立状态）')}</h4>
+                      <h4>{say('permNetworkTitle', '模型连接与工具联网')}</h4>
                       <div class="permission-table">
                         <div class="permission-row">
                           <div>
@@ -363,8 +363,8 @@ export function PermissionSettings(props: Props) {
               </Show>
 
               <section class="permission-block">
-                <h4>{say('permAuditTitle', '最近审批与活动记录（已脱敏）')}</h4>
-                <Show when={data().audit.length > 0} fallback={<p class="hint">{say('permNoAudit', '暂无审批活动记录。')}</p>}>
+                <h4>{say('permAuditTitle', '最近的授权与操作（已隐藏敏感信息）')}</h4>
+                <Show when={data().audit.length > 0} fallback={<p class="hint">{say('permNoAudit', '暂无授权和操作记录。')}</p>}>
                   <div class="permission-table">
                     <For each={data().audit.slice(0, 20)}>
                       {(entry) => (

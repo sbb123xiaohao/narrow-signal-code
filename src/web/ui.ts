@@ -3,6 +3,9 @@ import {coreFromLocation} from '../shared/core-routing.js';
 import {activeDialog,focusDialog,showDialog} from './modal-focus.js';
 export const E=(v:unknown)=>String(v??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]!));
 const paths:Record<string,string>={
+ play:'M7 4 20 12 7 20z',display:'M3 4h18v13H3zM8 21h8m-4-4v4',
+ bell:'M5 17h14l-1.5-3V9a5.5 5.5 0 0 0-11 0v5L5 17ZM10 20a2.5 2.5 0 0 0 4 0',
+ power:'M12 2v9M6 5a9 9 0 1 0 12 0',
  shield:'M12 3 4 6v6c0 4 4 8 8 10 4-2 8-6 8-10V6zM9 12l2 2 4-5',
  blocks:'M3 3h7v7H3zM14 3h7v7h-7zM3 14h7v7H3zM14 14h7v7h-7z',
  picture:'M3 4h18v16H3zM3 17l5-5 4 4 3-3 6 6M16 8h.01',

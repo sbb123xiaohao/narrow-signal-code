@@ -39,8 +39,9 @@ export function accountScreen(recover:boolean,form?:HTMLFormElement|null){
 }
 export const field=(key:string,body:string)=>`<label class="field"><span>${E(t(key))}</span>${body}</label>`;
 const input=(name:string,value:unknown,type='text',extra='')=>`<input name="${E(name)}" type="${E(type)}" value="${E(value)}" ${extra}>`;
-const check=(name:string,yes:boolean,label:string,mark?:string)=>`<label class="preference-row preference-switch">
-  <span>${mark?icon(mark,17):''}${E(t(label))}</span><input name="${E(name)}" type="checkbox" role="switch" ${yes?'checked':''}>
+const check=(name:string,yes:boolean,label:string,mark?:string,hint?:string)=>`<label class="preference-row preference-switch">
+  <span>${mark?icon(mark,17):''}${hint?`<span class="preference-label">${E(t(label))}<small>${E(t(hint))}</small></span>`:E(t(label))}</span>
+  <input name="${E(name)}" type="checkbox" role="switch" ${yes?'checked':''}>
 </label>`;
 const save=()=>`<footer class="preferences-save"><button class="btn primary" type="submit">${icon('check',16)} ${E(t('save'))}</button></footer>`;
 const contextPresets=[['8192','8K'],['12288','12K'],['32768','32K'],['65536','64K'],['131072','128K'],['262144','256K'],['524288','512K'],['1048576','1M']];
@@ -251,12 +252,14 @@ function general(){
       </div>
     </section>
     <section class="preferences-section">
-      <h4>${E(t('preferencesGeneration'))} · ${E(t(daily?'dailyCore':'workCore'))}</h4>
+      <h4>${E(t('preferencesChat'))} · ${E(t(daily?'dailyCore':'workCore'))}</h4>
       <div class="preference general-group">
-        ${check('trim',getBoot().settings.trim,'trim','context')}
-        ${webSearchAvailable?'':`<div class="preference-row" data-search-setup tabindex="-1">
-          <span>${icon('search',17)}<span class="preference-label"><strong>${E(t('webSearchTool'))}</strong><small>${E(t('webSearchSetup'))}</small></span></span>
-        </div>`}
+        ${check('trim',getBoot().settings.trim,'trim','context','trimHelp')}
+        ${webSearchAvailable?'':`<details class="search-setup">
+          <summary class="preference-row" data-search-setup><span>${icon('search',17)}${E(t('webSearchTool'))}</span>
+            <span class="setup-status">${E(t('webSearchConnect'))}${icon('chev',15)}</span></summary>
+          <p class="hint">${E(t('webSearchSetup'))}</p>
+        </details>`}
       </div>
     </section>
     <details class="preferences-section general-connections">
@@ -448,6 +451,7 @@ export function paintSettings() {
   const samePage=modal.open && modal.dataset.page===section && modal.dataset.layout==='preferences';
   const search=samePage ? modal.querySelector<HTMLInputElement>('#preferences-search')?.value : '';
   const expanded=samePage && modal.querySelector('.general-connections[open]');
+  const searchExpanded=samePage && modal.querySelector('.search-setup[open]');
   const selected = preferencePages.find(page => page.id===section) ?? preferencePages[0];
   const pageMap = new Map(preferencePages.map(page => [page.id, page]));
   const navigation = navGroups.map(group => {
@@ -490,6 +494,7 @@ export function paintSettings() {
   const form=modal.querySelector<HTMLFormElement>('#general-form');
   if(form) {
     restoreGeneral(form);
+    if (searchExpanded) form.querySelector('.search-setup')?.setAttribute('open', '');
     form.addEventListener('change',event=>{
       const el=event.target;
       if(!(el instanceof HTMLSelectElement || el instanceof HTMLInputElement) ||

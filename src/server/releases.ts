@@ -12,6 +12,7 @@ import { durableJson, fileDigest, syncDirectory } from './durable.js';
 export interface ReleaseStatus {
   configured: boolean; automatic: boolean; bundled: string; current: string;
   available?: string; staged?: string; failed?: string; checked?: number; canRollback: boolean;
+  publicReleases?: boolean;
 }
 type Envelope = { payload: string; signature: string };
 type Manifest = { format: 1; version: string; archive: string; sha256: string; size: number };
@@ -82,6 +83,19 @@ async function retrieve(url: URL, max: number, ms: number, upstream: typeof fetc
     if (error instanceof Problem) throw error;
     throw new Problem(502,'update_unavailable');
   }
+}
+
+// Public release metadata is informational. It never produces a receipt,
+// selects a download URL, or enters the verified installation path.
+export async function latestPublicVersion(endpoint:URL, current:string, upstream:typeof fetch=fetch) {
+  try {
+    const bytes=await retrieve(endpoint,512*1024,12_000,upstream);
+    const info=JSON.parse(bytes.toString('utf8'));
+    const version=typeof info?.tag_name==='string' ? info.tag_name.replace(/^v/,'') : '';
+    if(info?.draft===false && info.prerelease===false && ver.test(version))
+      return newer(version,current)?version:undefined;
+  } catch { /* keep endpoint details out of the UI */ }
+  throw new Problem(502,'update_unavailable');
 }
 
 type FileProof={size:number;sha256:string};
@@ -298,11 +312,11 @@ export class ReleaseManager {
     if (!this.key||!this.feed) throw new Problem(409,'update_configuration');
     const fetcher=this.options.upstream??fetch;
     const bytes=await retrieve(this.feed,16_384,12_000,fetcher);
-    this.checked=Date.now();
     let value:unknown;
     try { value=JSON.parse(bytes.toString('utf8')); }
     catch { throw secureError(); }
     const verified=verifyManifest(value,this.key,this.feed,Boolean(this.options.allowLoopback));
+    this.checked=Date.now();
     const active=this.installed()?.version??this.options.bundled;
     this.available=newer(verified.manifest.version,active)?verified.receipt:undefined;
     return verified;

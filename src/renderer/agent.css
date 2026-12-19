@@ -28,9 +28,20 @@
 .agent-report pre { max-height:250px; }
 .agent-report summary { cursor:pointer; font-size:var(--text-label); }
 .agent-report details { margin-top:var(--space-1); }
-.agent-audit { max-height:240px; overflow:auto; margin-top:var(--space-3); font-size:var(--text-label); }
-.agent-audit summary { cursor:pointer; }
-.agent-audit > div { padding:var(--space-2) 0; border-bottom:1px solid var(--line); }
+.agent-audit { margin-top:var(--space-2); font-size:var(--text-label); }
+.agent-audit summary {
+  display:flex; align-items:center; gap:var(--space-2); min-height:var(--control-h);
+  color:var(--ink-soft); cursor:pointer; list-style:none;
+}
+.agent-audit summary:hover { color:var(--ink); }
+.agent-audit summary svg:last-child { margin-left:auto; }
+.agent-audit[open] summary svg:last-child { transform:rotate(90deg); }
+.activity-list { max-height:min(240px,32dvh); overflow:auto; scrollbar-width:thin; }
+.activity-row { display:flex; align-items:center; justify-content:space-between; flex-wrap:wrap; gap:var(--space-1) var(--space-2);
+  padding:var(--space-2) 0; border-top:1px solid var(--line); }
+.activity-row strong { font-weight:var(--weight-medium); }
+.activity-row small { margin:0; font-variant-numeric:tabular-nums; }
+.activity-row span { flex-basis:100%; }
 .feature-dialog.git-panel { width:min(930px,calc(100vw - 28px)); padding:var(--space-5); overflow-wrap:anywhere; text-align:start; white-space:normal; }
 .git-panel .agent-head h2 { flex:1; display:flex; align-items:center; gap:var(--space-2); }
 .git-panel h3 { font-size:var(--text-body); }

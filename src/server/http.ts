@@ -646,7 +646,7 @@ async function startWorkspaceServer(workspace:Awaited<ReturnType<typeof openWork
         finally { controllers.delete(controller); }
       }
       if (core==='work' && gitBusy(project.id)) throw new Problem(409,'git_busy');
-      if (core==='work' && route==='/api/agent/hooks') return json(res,hookHistory(store,project.id,session.id));
+      if (core==='work' && route==='/api/agent/hooks') return json(res,hookHistory(store,project.id,session.id,b.includeBuiltIn===true));
       if (core==='work' && route==='/api/agent/investigate') {
         const settings=store.settings(),provider=settings.providers.find(p=>p.id===settings.active)!;
         const adapter=modelAdapter(store,project.id);

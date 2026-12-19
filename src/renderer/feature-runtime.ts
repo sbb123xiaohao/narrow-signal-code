@@ -7,7 +7,7 @@ import type { WorkspaceBoot } from '../web/state.js';
 import { api, core, daily, guardDialogLoad, modal, projectId, toast } from '../web/ui.js';
 import { t } from '../web/i18n.js';
 import { confirmDialog, dialogProject, modalError, pickFile, renameSession, selectModelService, selectServiceModel, updateModelEfforts, settings } from '../web/modals.js';
-import { clickedBackdrop } from '../web/modal-focus.js';
+import { clickedBackdrop, revealForFocus } from '../web/modal-focus.js';
 import { filterPluginCatalog } from '../web/plugin-catalog.js';
 import { filterLocalPlugins } from '../web/plugins.js';
 import { paintLiveStatus } from '../web/live-sync.js';
@@ -319,12 +319,7 @@ export function installFeatures(host: FeatureHost) {
     }
   }, { signal });
   document.addEventListener('invalid', event => {
-    const advanced = event.target instanceof Element ? event.target.closest<HTMLDetailsElement>('.model-advanced') : null;
-    if (advanced) advanced.open = true;
-    if (event.target instanceof Element) {
-      const section = event.target.closest<HTMLDetailsElement>('details.customization-section');
-      if (section) section.open = true;
-    }
+    if (event.target instanceof Element) revealForFocus(event.target);
   }, { capture: true, signal });
   document.addEventListener('input', event => {
     const el = event.target;

@@ -1022,6 +1022,22 @@ try{
  }
  checks.push('keyboard command search, persisted sidebar resize and narrow layout');
  await page.goto(app.address+'/home');await page.locator('.sitehero').waitFor();
+ assert.equal(await page.locator('main a[href="/daily"]').count(),1);
+ assert.equal(await page.locator('main a[href="/work"]').count(),1);
+ assert.doesNotMatch(await page.locator('body').innerText(),/NUVORA CODE|TypeScript|node dist/);
+ assert.equal(await page.locator('a[href="/download"]').count(),1);
+ await page.locator('footer summary').click();
+ await page.locator('#home-lang').selectOption('zh-CN');
+ await page.locator('#home-lang:focus').waitFor();
+ assert.match(await page.locator('footer').innerText(),/node dist/);
+ await page.locator('footer summary').click();
+ await page.emulateMedia({reducedMotion:'reduce'});
+ for(const locale of ['zh-CN','en','de','uk']){
+   await page.locator('#home-lang').selectOption(locale);
+   assert.equal(await page.locator('.sitehero').evaluate(el=>getComputedStyle(el).animationName),'none');
+   assert.ok(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth),locale);
+ }
+ checks.push('home opens both spaces directly and keeps optional source instructions out of the main view');
  const download=await page.request.get(app.address+'/download');assert.equal(download.status(),200);
  assert.ok((await download.body()).subarray(0,2).equals(Buffer.from('PK')));
  assert.deepEqual(errors,[]);console.log(JSON.stringify(checks,null,2));

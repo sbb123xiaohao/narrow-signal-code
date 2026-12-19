@@ -68,7 +68,7 @@ UninstPage custom un.NuvoraFinishPage
 !insertmacro MUI_LANGUAGE "SimpChinese"
 
 LangString Need64 ${LANG_ENGLISH} "This installer requires 64-bit Windows."
-LangString Need64 ${LANG_SIMPCHINESE} "此安装包需要 64 位 Windows。"
+LangString Need64 ${LANG_SIMPCHINESE} "请在 64 位 Windows 上运行此安装包。"
 LangString SetupBusy ${LANG_ENGLISH} "Another Narrow Signal installer is running."
 LangString SetupBusy ${LANG_SIMPCHINESE} "另一个 Narrow Signal 安装程序正在运行。"
 LangString MachineInstall ${LANG_ENGLISH} "Narrow Signal is installed for all users. Uninstall that copy first to switch to a current-user installation. The existing uninstaller can retain your data."
@@ -76,11 +76,11 @@ LangString MachineInstall ${LANG_SIMPCHINESE} "检测到为所有用户安装的
 LangString LegacyInstall ${LANG_ENGLISH} "The existing installation record or location is unsupported. Use its uninstaller to keep your data before running this setup."
 LangString LegacyInstall ${LANG_SIMPCHINESE} "现有安装记录或路径无法识别。请先通过原卸载程序保留数据并卸载，再运行此安装包。"
 LangString UnregisteredFolder ${LANG_ENGLISH} "The selected folder $INSTDIR is not empty. Choose a separate, empty application folder."
-LangString UnregisteredFolder ${LANG_SIMPCHINESE} "所选目录 $INSTDIR 不是空目录，请选择独立的空目录安装。"
+LangString UnregisteredFolder ${LANG_SIMPCHINESE} "文件夹 $INSTDIR 中已有文件。请选择另一个空文件夹。"
 LangString Downgrade ${LANG_ENGLISH} "Version $InstalledVersion is newer than this package. Use Setup for that version or a later version."
 LangString Downgrade ${LANG_SIMPCHINESE} "已安装的 $InstalledVersion 比此安装包更新。请使用同版或更新的安装包。"
-LangString SilentSame ${LANG_ENGLISH} "Open the installer without /S to repair this version."
-LangString SilentSame ${LANG_SIMPCHINESE} "请打开安装向导修复当前版本，不要使用 /S 参数。"
+LangString SilentSame ${LANG_ENGLISH} "This version is installed. Double-click Setup and choose the option to keep your data and repair the application."
+LangString SilentSame ${LANG_SIMPCHINESE} "已安装此版本。请双击安装包，再选择「保留数据并修复程序」。"
 LangString VersionChanges ${LANG_ENGLISH} "Installed $InstalledVersion    Setup ${APP_VERSION}"
 LangString VersionChanges ${LANG_SIMPCHINESE} "已安装 $InstalledVersion    安装包 ${APP_VERSION}"
 LangString ModeHeader ${LANG_ENGLISH} "Installation options"
@@ -99,26 +99,26 @@ LangString EraseDescription ${LANG_ENGLISH} "Deleting local data resets sessions
 LangString EraseDescription ${LANG_SIMPCHINESE} "删除本机数据会清空会话、设置、已保存的模型密钥和默认工作区。"
 LangString EraseConfirm ${LANG_ENGLISH} "Delete the local data in these folders?$\r$\n$\r$\n$PROFILE\.nuvora-code$\r$\n$APPDATA\Nuvora Code$\r$\n$APPDATA\nuvora-code"
 LangString EraseConfirm ${LANG_SIMPCHINESE} "确认删除下列目录中的本机数据？$\r$\n$\r$\n$PROFILE\.nuvora-code$\r$\n$APPDATA\Nuvora Code$\r$\n$APPDATA\nuvora-code"
-LangString CustomHome ${LANG_ENGLISH} "NUVORA_HOME points to a custom workspace. Setup only clears the default data folders. Use the keep-data update option if available."
-LangString CustomHome ${LANG_SIMPCHINESE} "NUVORA_HOME 指向自定义工作区。安装程序仅支持清理默认数据目录。若有保留数据更新选项，可使用该选项。"
+LangString CustomHome ${LANG_ENGLISH} "Your data is in a custom workspace. Setup can only clear the default workspace. Choose the option to keep local data to continue."
+LangString CustomHome ${LANG_SIMPCHINESE} "你使用了自定义工作区，安装程序只能清理默认工作区。请选择保留数据的选项继续。"
 LangString ChangedInstall ${LANG_ENGLISH} "The existing installation changed. Close this setup and run it again."
 LangString ChangedInstall ${LANG_SIMPCHINESE} "检测到现有安装已发生变化。请关闭并重新打开安装程序。"
 LangString CloseApplication ${LANG_ENGLISH} "Close all Narrow Signal windows before continuing."
-LangString CloseApplication ${LANG_SIMPCHINESE} "请先关闭所有 Narrow Signal 窗口，再继续安装。"
+LangString CloseApplication ${LANG_SIMPCHINESE} "请先退出 Narrow Signal，再继续安装。"
 LangString ProcessUnknown ${LANG_ENGLISH} "Setup could not read the Windows process list. Close Narrow Signal and try again."
 LangString ProcessUnknown ${LANG_SIMPCHINESE} "安装程序无法检查 Narrow Signal 的运行状态。请关闭应用后重试。"
 LangString CannotStage ${LANG_ENGLISH} "Setup could not prepare the program files. Check free space and access to the install folder."
 LangString CannotStage ${LANG_SIMPCHINESE} "安装程序未能准备程序文件，请检查磁盘空间和安装目录权限。"
 LangString CannotSwap ${LANG_ENGLISH} "Setup could not replace the program files. Close the application and try again."
-LangString CannotSwap ${LANG_SIMPCHINESE} "安装程序未能替换程序文件。请关闭应用后重试。"
+LangString CannotSwap ${LANG_SIMPCHINESE} "无法替换程序文件。请退出 Narrow Signal 后重试。"
 LangString CannotRecover ${LANG_ENGLISH} "Setup could not restore the previous program folder. Its files are still in $BackupDir."
 LangString CannotRecover ${LANG_SIMPCHINESE} "安装程序未能恢复原程序目录，原有程序文件仍位于 $BackupDir。"
-LangString CannotCheckData ${LANG_ENGLISH} "Setup could not prepare the reset. Close any CLI or desktop sessions and check the data folders."
-LangString CannotCheckData ${LANG_SIMPCHINESE} "安装程序未能准备清空操作。请关闭桌面端和命令行会话，并检查数据目录。"
+LangString CannotCheckData ${LANG_ENGLISH} "Setup could not access your data. Close Narrow Signal, including any copies running in a terminal, and check that you can open the data folders."
+LangString CannotCheckData ${LANG_SIMPCHINESE} "无法处理本机数据。请关闭所有正在运行的 Narrow Signal，包括从终端启动的程序，再检查能否打开数据文件夹。"
 LangString CannotReset ${LANG_ENGLISH} "Setup could not finish the reset. Any recoverable data moves were rolled back."
-LangString CannotReset ${LANG_SIMPCHINESE} "安装程序未能完成清空。可恢复的数据移动已尝试回退。"
-LangString Leftovers ${LANG_ENGLISH} "Setup completed with some cleanup still pending.$\r$\n$ToolOutput"
-LangString Leftovers ${LANG_SIMPCHINESE} "程序操作已完成。以下清理事项尚未完成。$\r$\n$ToolOutput"
+LangString CannotReset ${LANG_SIMPCHINESE} "未能清空本机数据。安装程序已尝试把文件放回原处，请检查数据文件夹。"
+LangString Leftovers ${LANG_ENGLISH} "Setup finished. Some files still need to be cleaned up.$\r$\n$ToolOutput"
+LangString Leftovers ${LANG_SIMPCHINESE} "操作已完成。以下内容仍需清理。$\r$\n$ToolOutput"
 LangString UninstallData ${LANG_ENGLISH} "Local data"
 LangString UninstallData ${LANG_SIMPCHINESE} "本机数据"
 LangString UninstallDataDetail ${LANG_ENGLISH} "Choose whether to keep your conversations and settings."
@@ -146,7 +146,10 @@ LangString StartMenuShortcutLabel ${LANG_SIMPCHINESE} "创建开始菜单快捷�
 LangString SetupWelcome ${LANG_ENGLISH} "Install Narrow Signal"
 LangString SetupWelcome ${LANG_SIMPCHINESE} "安装 Narrow Signal"
 LangString SetupWelcomeDetail ${LANG_ENGLISH} "Set up your local AI workspace. You can choose a folder and decide where to create shortcuts."
-LangString SetupWelcomeDetail ${LANG_SIMPCHINESE} "安装你的本地 AI 工作台。接下来可以选择安装位置和快捷方式。"
+LangString SetupWelcomeDetail ${LANG_SIMPCHINESE} "接下来可以选择安装位置，以及是否在桌面和开始菜单创建快捷方式。"
+LangString ExistingSetupDetail ${LANG_ENGLISH} "Narrow Signal will stay in its current folder. On the next screen, choose whether to keep your conversations and settings."
+LangString ExistingSetupDetail ${LANG_SIMPCHINESE} "将使用原来的安装位置。接下来可以选择是否保留会话和设置。"
+
 LangString RemoveWelcome ${LANG_ENGLISH} "Uninstall Narrow Signal"
 LangString RemoveWelcome ${LANG_SIMPCHINESE} "卸载 Narrow Signal"
 LangString RemoveWelcomeDetail ${LANG_ENGLISH} "Remove this copy of Narrow Signal. Your conversations and settings are kept by default."
@@ -169,7 +172,7 @@ LangString ChooseFolder ${LANG_ENGLISH} "Browse…"
 LangString ChooseFolder ${LANG_SIMPCHINESE} "浏览…"
 
 LangString UseChild ${LANG_ENGLISH} "Use this separate folder to keep existing files untouched?$\r$\n$INSTDIR"
-LangString UseChild ${LANG_SIMPCHINESE} "是否使用以下独立子目录安装？已有文件将保留。$\r$\n$INSTDIR"
+LangString UseChild ${LANG_SIMPCHINESE} "要安装到下面的新文件夹吗？原文件会保留。$\r$\n$INSTDIR"
 LangString NoWrite ${LANG_ENGLISH} "Setup cannot write to $InstallParent. Choose a writable location or restore the default."
 LangString NoWrite ${LANG_SIMPCHINESE} "无法写入 $InstallParent。请选择有写入权限的目录，或恢复默认位置。"
 LangString UseDefault ${LANG_ENGLISH} "Restore default location"
@@ -223,7 +226,7 @@ FunctionEnd
 
 !macro NuvoraSummary title detail
   !insertmacro NuvoraWizardPage "Narrow Signal" ""
-  ${NSD_CreateLabel} 10u 9u 92% 16u "NUVORA CODE  /  ${APP_VERSION}"
+  ${NSD_CreateLabel} 10u 9u 92% 16u "${PRODUCT}  ${APP_VERSION}"
   Pop $0
   SetCtlColors $0 515151 FFFFFF
   ${NSD_CreateLabel} 10u 32u 92% 29u "${title}"
@@ -236,7 +239,11 @@ FunctionEnd
 !macroend
 
 Function NuvoraWelcomePage
-  !insertmacro NuvoraSummary "$(SetupWelcome)" "$(SetupWelcomeDetail)"
+  ${If} $Relation == "fresh"
+    !insertmacro NuvoraSummary "$(SetupWelcome)" "$(SetupWelcomeDetail)"
+  ${Else}
+    !insertmacro NuvoraSummary "$(SetupWelcome)" "$(ExistingSetupDetail)"
+  ${EndIf}
   nsDialogs::Show
 FunctionEnd
 
@@ -786,6 +793,7 @@ Section "Narrow Signal"
   WriteRegDWORD HKCU "${UNINSTALL_KEY}" "NoRepair" 1
 
   SetOutPath "$INSTDIR"
+  !insertmacro RememberAppTarget
   !insertmacro RemoveLegacyLinks
   ${If} $DesktopShortcut == ${BST_CHECKED}
     CreateDirectory "$DESKTOP"
@@ -892,6 +900,7 @@ Section "Uninstall"
     !insertmacro SetupError "$(CannotUninstall)$\r$\n$ToolOutput" 1603
   ${EndIf}
 
+  !insertmacro RememberAppTarget
   # Move the program directory before touching data or startup registrations.
   # A locked target leaves the registered installation and user files intact.
   !insertmacro InstallParentPath

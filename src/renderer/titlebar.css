@@ -9,12 +9,11 @@
 .topbar[data-platform] .topbar-actions {margin-left:auto;flex:none}
 .topbar[data-platform] .topbar-start, .topbar[data-platform] .breadcrumb {overflow:hidden}
 .topbar[data-platform] :is(.top-action,.icon-button) {color:var(--bar-ink);border-radius:var(--bar-radius)}
-.bar-fullscreen,.window-buttons button,.extension-slot button {display:inline-flex;align-items:center;justify-content:center;background:transparent;color:var(--bar-ink);border-radius:var(--bar-radius)}
-.bar-fullscreen {width:30px;height:32px;flex:none}
+.window-buttons button,.extension-slot button {display:inline-flex;align-items:center;justify-content:center;background:transparent;color:var(--bar-ink);border-radius:var(--bar-radius)}
 .window-buttons {position:fixed;inset:0 0 auto auto;margin:0;padding:0 var(--space-1);border:0;height:var(--bar-height);background:var(--bar-bg);color:var(--bar-ink)}
 .window-buttons:popover-open {display:flex;align-items:center}
 .window-buttons button {width:38px;height:calc(var(--bar-height) - 10px)}
-:is(.window-buttons button,.bar-fullscreen,.extension-slot button):hover {background:color-mix(in srgb,var(--bar-ink) 14%, transparent)}
+:is(.window-buttons button,.extension-slot button):hover {background:color-mix(in srgb,var(--bar-ink) 14%, transparent)}
 .window-buttons .window-close:hover {background:var(--error);color:var(--error-ink)}
 .extension-slot {display:flex;align-items:center;min-width:0;overflow:auto;scrollbar-width:none;max-width:23%;gap:var(--space-1)}
 .extension-slot > * {display:inline-flex;align-items:center;gap:var(--space-1);white-space:nowrap;padding:var(--space-1) calc(var(--space-2) * 6 / 8);font-size:var(--text-sm)}
@@ -23,7 +22,6 @@
 :root:has(dialog[open]) .app-frame :is(.side-brand,.topbar) {app-region:no-drag}
 @media(max-width:1100px){.topbar[data-platform] .command-button :is(span,kbd){display:none}.topbar[data-platform] .extension-slot{max-width:12%}}
 .topbar[data-layout="extensions"] :is(.breadcrumb,.command-button) {display:none}
-.topbar[data-layout="extensions"] .bar-fullscreen {margin-left:auto}
 .brand-mark {background:transparent;object-fit:contain}
 .topbar[data-platform] .breadcrumb :is(strong,span) {color:inherit}
 .topbar[data-platform] .breadcrumb {color:var(--bar-ink)}

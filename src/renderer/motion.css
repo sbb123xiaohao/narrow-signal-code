@@ -179,20 +179,75 @@
 .app-frame, .main-stage, .sidebar, .topbar, .composer, .todo-dock, .prefpage {
   transition: background-color var(--motion-slow) var(--motion-enter), border-color var(--motion-base) var(--motion-enter), box-shadow var(--motion-base) var(--motion-enter);
 }
-.file-folder > summary > svg:first-child { transition: transform var(--motion-slow) var(--motion-enter); }
+.file-folder > summary > svg:first-child, :is(.general-connections,.agent-audit) > summary svg:last-child, .search-setup .setup-status svg {
+  transition: transform var(--motion-base) var(--motion-enter);
+}
+.general-connections > summary, .search-setup .setup-status, .rail-button, .agent-trigger {
+  transition: color var(--motion-fast) ease-out, background-color var(--motion-fast) ease-out;
+}
+.release-message, .git-confirm, .git-preview, .git-columns > section:first-child, .agent-dialog > .agent-queued {
+  animation: detail-arrive var(--motion-base) var(--motion-enter) both;
+}
+@keyframes detail-arrive {
+  from { opacity: .35; translate: 0 4px; }
+  to { opacity: 1; translate: none; }
+}
+.release-message.pending svg { animation: spin var(--motion-loop) linear infinite; }
+
+/* Keep closing menus in the top layer just long enough to fade out.
+   Their anchors and pointer hit areas remain in their natural positions. */
+:is(.workspace-tools,.compose-options) {
+  opacity: 0;
+  pointer-events: none;
+  transition: opacity var(--motion-fast) var(--motion-exit),
+    display var(--motion-fast) allow-discrete, overlay var(--motion-fast) allow-discrete;
+}
+:is(.workspace-tools,.compose-options):popover-open {
+  opacity: 1;
+  pointer-events: auto;
+  transition-timing-function: var(--motion-enter);
+}
+@starting-style {
+  :is(.workspace-tools,.compose-options):popover-open { opacity: 0; }
+}
 .todo-menu[open] .todo-menu-items { animation: page-arrive var(--motion-slow) var(--motion-enter); }
 .loading-dot { animation: selection-arrive var(--motion-loop) ease-in-out infinite alternate; }
-@supports selector(details::details-content) {
-  :is(.file-folder,.file-review,.diff-full,.personal-section,.word-send)::details-content {
+@supports selector(details::details-content) and (interpolate-size: allow-keywords) {
+  :is(.file-folder,.file-review,.diff-full,.personal-section,.word-send,.general-connections,.search-setup,
+      .model-advanced,.plugin-developer-actions,.customization-section,.agent-audit,.agent-report details,
+      .message-details,.usage-summary,.context-memory,.merge-result,.plugin-call)::details-content {
     opacity: 0; overflow: clip; block-size: 0; interpolate-size: allow-keywords;
     transition: block-size var(--motion-slow) var(--motion-enter), opacity var(--motion-base) var(--motion-enter), content-visibility var(--motion-slow) allow-discrete;
   }
-  :is(.file-folder,.file-review,.diff-full,.personal-section,.word-send)[open]::details-content {
+  details[open]::details-content {
     opacity: 1; block-size: auto;
+    /* Expose text and controls immediately. Only closing needs to delay hiding. */
+    transition-property: block-size, opacity;
+  }
+  details[data-reveal]::details-content, :root[data-motion="off"] details::details-content { transition: none !important; }
+  @media (prefers-reduced-motion: reduce) {
+    details::details-content { transition: none !important; }
   }
 }
+/* Animate only opening and closing. Dragging or resizing with keys stays immediate. */
+@property --sidebar-open {
+  syntax: "<number>";
+  inherits: false;
+  initial-value: 1;
+}
+@media (width > 780px) {
+  .app-frame {
+    transition-property: background-color, border-color, box-shadow, --sidebar-open;
+    transition-duration: var(--motion-slow), var(--motion-base), var(--motion-base), var(--motion-slow);
+  }
+  .sidebar-content {
+    transition: opacity var(--motion-base) var(--motion-enter), display var(--motion-base) allow-discrete;
+  }
+  .nav-collapsed .sidebar-content { opacity: 0; }
+  @starting-style { .sidebar-content { opacity: 0; } }
+}
 @media (max-width: 780px) {
-  .sidebar { transition: transform var(--motion-slow) var(--motion-enter), background-color var(--motion-base) var(--motion-enter); }
+  .sidebar { transition: transform var(--motion-slow) var(--motion-enter), visibility var(--motion-slow), background-color var(--motion-base) var(--motion-enter); }
   .mobile-scrim {
     opacity: 0; visibility: hidden; pointer-events: none;
     transition: opacity var(--motion-slow) var(--motion-enter), visibility var(--motion-slow) allow-discrete;
@@ -221,12 +276,12 @@
 }
 
 @media (prefers-reduced-motion: reduce) {
-  *, *::before, *::after, details::details-content, .feature-dialog::backdrop {
+  *, *::before, *::after, .feature-dialog::backdrop {
     animation: none !important; transition: none !important; scroll-behavior: auto !important;
   }
   .status-shimmer { color: var(--muted); background: none; -webkit-text-fill-color: currentColor; }
 }
-:root[data-motion="off"] :is(*,*::before,*::after), :root[data-motion="off"] details::details-content,
+:root[data-motion="off"] *, :root[data-motion="off"] *::before, :root[data-motion="off"] *::after,
 :root[data-motion="off"] .feature-dialog::backdrop {
   animation: none !important; transition: none !important; scroll-behavior: auto !important;
 }

@@ -50,7 +50,7 @@ export function Investigations(props:Props){
       <label>{t('invSource')}<textarea rows="2" placeholder="src/main.ts:1-80" value={paths()} onInput={e=>setPaths(e.currentTarget.value)}/></label>
       <small>{t('invHelp')}</small>
       <div class="agent-actions">
-        <span>{props.model||t('model_required')}</span>
+        <span>{props.model||err('model_required')}</span>
         <button class="button primary compact" disabled={busy()||!props.model||!count()||count()>4||!files().length||files().length>6}
           onClick={start}>{t('invStart')} · {count()}</button>
       </div>

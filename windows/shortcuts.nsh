@@ -1,6 +1,18 @@
 !include "Win\COM.nsh"
 !include "Win\Propkey.nsh"
 
+# Explorer can expand a short parent (e.g. USER~1) in the stored target.
+# Capture the long name before the uninstall transaction moves the program.
+Var LongAppTarget
+!macro RememberAppTarget
+  StrCpy $LongAppTarget "$INSTDIR\${APP_EXE}"
+  System::Call 'kernel32::GetLongPathNameW(w "$INSTDIR\${APP_EXE}", w .r0, i ${NSIS_MAX_STRLEN}) i.r1'
+  ${If} $1 > 0
+  ${AndIf} $1 < ${NSIS_MAX_STRLEN}
+    StrCpy $LongAppTarget "$0"
+  ${EndIf}
+!macroend
+
 # Only migrate or remove shortcuts targeting this installation. Never resolve
 # a link interactively or follow it to a different installation.
 !macro RemoveOwnedLink link
@@ -12,10 +24,30 @@
         ${IPersistFile::Load} $1 '("${link}",0).r2'
         ${If} $2 = 0
           ${IShellLink::GetPath} $0 '(.r3,${NSIS_MAX_STRLEN},0,4).r2'
+          # Some shells replace non-ANSI characters with '?'. Only for a lossy
+          # path, read the stored target ID list. Never infer the target from
+          # the shortcut name, working directory or icon.
           ${If} $2 = 0
-          ${AndIf} $3 == "$INSTDIR\${APP_EXE}"
-            Delete "${link}"
-            System::Call 'shell32::SHChangeNotify(i 4, i 5, w "${link}", p 0)'
+          ${AndIf} $3 != "$INSTDIR\${APP_EXE}"
+            System::Call 'shlwapi::StrChrW(w r3, i 63) p.r4'
+            ${If} $4 P<> 0
+              ${IShellLink::GetIDList} $0 '(.r4).r2'
+              ${If} $2 = 0
+              ${AndIf} $4 P<> 0
+                System::Call 'shell32::SHGetPathFromIDListW(p r4, w .r3) i.r5'
+                System::Call 'ole32::CoTaskMemFree(p r4)'
+                ${If} $5 = 0
+                  StrCpy $2 1
+                ${EndIf}
+              ${EndIf}
+            ${EndIf}
+          ${EndIf}
+          ${If} $2 = 0
+            ${If} $3 == "$INSTDIR\${APP_EXE}"
+            ${OrIf} $3 == "$LongAppTarget"
+              Delete "${link}"
+              System::Call 'shell32::SHChangeNotify(i 4, i 5, w "${link}", p 0)'
+            ${EndIf}
           ${EndIf}
         ${EndIf}
         ${IUnknown::Release} $1 ""

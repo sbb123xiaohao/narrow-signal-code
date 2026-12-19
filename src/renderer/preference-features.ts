@@ -71,15 +71,7 @@ export function createPreferenceFeatures({
       return;
     }
     if (act === 'desktop-update') {
-      const button = el instanceof HTMLButtonElement ? el : undefined;
-      if (button) button.disabled = true;
-      try {
-        await updateRelease(val);
-        if (val === 'restart' || val === 'rollback') toast(t('updateRestarting'));
-        else if (el?.isConnected) paintSettings();
-      } finally {
-        if (button) button.disabled = false;
-      }
+      await updateRelease(val);
       return;
     }
     if (
@@ -88,8 +80,7 @@ export function createPreferenceFeatures({
       ['intro', 'introFullscreen', 'greeting', 'pet', 'petFollow'].includes(val)
     ) {
       setPref(val, el.checked ? 'on' : 'off');
-      if (val === 'pet' || val === 'petFollow') { appearanceChanged(); return; }
-      paintSettings();
+      if (val === 'pet' || val === 'petFollow') appearanceChanged();
       return;
     }
     if (
@@ -105,7 +96,7 @@ export function createPreferenceFeatures({
         await (act === 'background-scheduler' || act === 'repair-scheduler'
           ? setBackgroundScheduler(enabled)
           : setStartup(enabled));
-        if (el?.isConnected) paintSettings();
+        if (el?.isConnected && (!checkbox || checkbox.closest('#login-settings, #background-scheduler')?.querySelector('.personal-repair'))) paintSettings();
       } catch (error) {
         if (checkbox) checkbox.checked = !enabled;
         throw error;

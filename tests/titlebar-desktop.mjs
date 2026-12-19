@@ -28,6 +28,7 @@ try{
   const page=await app.firstWindow();
   page.setDefaultTimeout(8000);
   await page.locator('.topbar[data-platform]').waitFor();
+  assert.equal(await page.locator('.bar-fullscreen').count(),0);
   const origin=new URL(page.url()).origin;
   const headers={'X-Nuvora-Client':'workspace','X-Nuvora-Core':'daily'};
   const api=async(route,data)=>{
@@ -78,11 +79,11 @@ try{
     assert.ok(await page.evaluate(()=>{
       const menu=document.querySelector('.mobile-menu');
       const slot=document.querySelector('.slot-left');
-      const fullscreen=document.querySelector('.bar-fullscreen');
+      const actions=document.querySelector('.topbar-actions');
       const buttons=document.querySelector('.window-buttons');
       return menu.getBoundingClientRect().width===32 && !slot.matches(':empty') &&
         getComputedStyle(slot).getPropertyValue('app-region')==='no-drag' &&
-        fullscreen.getBoundingClientRect().right<=buttons.getBoundingClientRect().left;
+        actions.getBoundingClientRect().right<=buttons.getBoundingClientRect().left;
     }));
     await page.locator('.command-button').click();
     const modal=page.locator('.command-palette[open]');
@@ -112,6 +113,7 @@ try{
   await safe.locator('#prompt').waitFor();
   assert.equal(await safe.evaluate(()=>window.nuvoraWindow.safeMode),true);
   assert.equal(await safe.locator('.extension-slot').count(),0);
+  assert.equal(await safe.locator('.bar-fullscreen').count(),0);
   if(process.platform!=='win32'){
     const maximize=safe.locator('.window-buttons button').nth(1);
     const label=await maximize.getAttribute('aria-label');

@@ -1,6 +1,6 @@
 import type { ContextBudget, ContextUsage } from '../shared/contracts.js';
 import { t } from './i18n.js';
-import { E, api, btn, count, dialog, modal, titlebar } from './ui.js';
+import { E, api, btn, count, dialog, icon, modal, titlebar } from './ui.js';
 
 function omitted(usage: ContextUsage) {
   if (!usage.omittedMessages) return '';
@@ -17,7 +17,11 @@ export function contextUsageLabel(usage: ContextUsage) {
 export async function showContextBudget(request: () => unknown) {
   dialog(titlebar(t('contextBudget')) + `<div id="context-budget" aria-busy="true"><p role="status">${E(t('budgetChecking'))}</p></div>`);
   const panel = document.getElementById('context-budget')!;
-  const settings = () => '<div class="dialogactions">' + btn('models', t('models'), 'model', 'btn') + '</div>';
+  const settings = (historyTooLong = false) => `<div class="dialogactions">
+    ${btn('models', t('models'), 'model')}
+    ${historyTooLong ? `<button type="button" class="btn primary" data-act="settings" data-search-target="[name=trim]">
+      ${icon('settings')} ${E(t('preferencesChat'))}</button>` : ''}
+  </div>`;
   try {
     const budget = await api<ContextBudget>('prompt/context', request());
     if (!panel.isConnected || !modal.open) return;
@@ -35,7 +39,7 @@ export async function showContextBudget(request: () => unknown) {
         ${metric('budgetHistory', parts.history)}${budget.omittedMessages ? metric('budgetKeptHistory', parts.retainedHistory) : ''}</dl>
       ${budget.omittedMessages ? '<p class="budget-status" id="budget-omissions">' + E(omitted(budget)) + '</p>' : ''}${budget.summary ?
         '<details class="context-memory"><summary>' + E(t('memoryExcerpts')) + ' · ≈' + count(budget.summary.tokens) + '</summary>' +
-        budget.summary.items.map(item=>'<p><code>'+E(item.kind+' · '+item.source)+'</code></p><pre class="attachment-preview">'+E(item.text)+'</pre>').join('') + '</details>' : ''}${settings()}`;
+        budget.summary.items.map(item=>'<p><code>'+E(item.kind+' · '+item.source)+'</code></p><pre class="attachment-preview">'+E(item.text)+'</pre>').join('') + '</details>' : ''}${settings(budget.blocker === 'history')}`;
   } catch (error) {
     if (panel.isConnected && modal.open) {
       panel.innerHTML = '<p class="budget-status" role="status">' + E(error instanceof Error ? error.message : t('error')) + '</p>' + settings();

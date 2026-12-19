@@ -1,4 +1,5 @@
 import { t } from './i18n.js';
+import { revealForFocus } from './modal-focus.js';
 import { runtimeLabel, runtimeOptions } from './runtime-settings.js';
 import { getBoot, workspace } from './state.js';
 
@@ -13,7 +14,7 @@ function topics() {
     general: [
       ['appearance',theme], ['preferencesTheme',theme], ['light',theme], ['dark',theme], ['system',theme],
       ['language','[name=locale]'], ['motion','[name=motion]'], ['background','[data-act=background]'],
-      ['sound','[name=sound]'], ['preferencesGeneration','[name=trim]'], ['trim','[name=trim]'],
+      ['sound','[name=sound]'], ['preferencesChat','[name=trim]'], ['trim','[name=trim]'],
       ['cloudConnections','#cloud-conn-name'], ['SSH','#cloud-conn-endpoint'],
       ['sandboxMethod','.general-connections summary'],
     ],
@@ -25,7 +26,7 @@ function topics() {
     shortcuts: [['shortcutChange','.shortcut-search input'], ['shortcutResetAll','.shortcut-settings-heading button']],
     models: [
       ['addModel','[data-act=provider-add]'], ['providerKey','[name=key]'], ['endpoint','[name=base]'],
-      ['window','#context-window'], ['promptCache','[name=promptCache]'], ['providerAccount','[data-act=provider-account]'],
+      ['preferencesGeneration','#context-window'], ['window','#context-window'], ['promptCache','[name=promptCache]'], ['providerAccount','[data-act=provider-account]'],
       ['chatGptService','#model-service'], ['protocol','#provider-kind'],
     ],
     skills: [['importSkill','[data-act=import-skill]'], ['skillEditor','[data-act=skill-editor]']],
@@ -40,7 +41,8 @@ function topics() {
   }
   if (window.nuvoraWindow) {
     pages.personalization.push(['loginStartup','[data-act=login-startup]'], ['backgroundScheduler','[data-act=background-scheduler]'],
-      ['appUpdates','[data-release-heading]']);
+      ['appUpdates','[data-release-heading]'], ['updateCurrent','[data-release-heading]'],
+      ['updateCheck','[data-release-heading]']);
   }
   return pages;
 }
@@ -97,8 +99,7 @@ export function revealPreference(modal: HTMLDialogElement, selector: string) {
   const content = modal.querySelector<HTMLElement>('.preferences-content');
   const field = content?.querySelector<HTMLElement>(selector) ?? content?.querySelector<HTMLElement>('#model-service');
   if (!field) return;
-  const details = field.closest('details');
-  if (details) details.open = true;
+  revealForFocus(field);
   field.focus({preventScroll:true});
   (field.closest('.preference-row, .theme-picker, .field') ?? field).scrollIntoView({block:'center'});
 }
