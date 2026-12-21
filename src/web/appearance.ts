@@ -1,40 +1,48 @@
+import { viewPreferences } from './view-preferences.js';
 import { themeOverrides } from '../shared/theme-variables.js';
-import type { Core, Overview } from '../shared/contracts.js';
+import type { Core } from '../shared/contracts.js';
+import type { PetCatalog } from '../shared/desktop-pet.js';
 import { embeddedImage, interfaceOptions, matchesRaster, paletteTokens } from '../shared/customization.js';
 import type { ComponentMap } from '../shared/component-customization.js';
 import type { Customization } from '../shared/customization.js';
 import type {PluginTheme} from '../shared/plugins.js';
 import {t} from './i18n.js';
 
-const read=(key:string, fallback:string)=>localStorage.getItem('nuvora.'+key)??fallback;
-const defaults:Record<string,string>={theme:'light',motion:'on',sound:'off',pet:'off',intro:'on',introFullscreen:'off',greeting:'on',petFrequency:'occasionally',petFollow:'off'};
+const read=(key:string, fallback:string)=>viewPreferences.getItem('nuvora.'+key)??fallback;
+const defaults:Record<string,string>={theme:'light',motion:'on',sound:'off',pet:'off',intro:'on',introFullscreen:'off',greeting:'on',replyPhrases:'on',petFrequency:'occasionally',petFollow:'off'};
 export const pref=(key:string)=>read(key,defaults[key]??'');
-export function setPref(key:string,v:string){localStorage.setItem('nuvora.'+key,v);applyTheme();}
+export function setPref(key:string,v:string){viewPreferences.setItem('nuvora.'+key,v);applyTheme();}
 const media=matchMedia('(prefers-color-scheme: dark)');
 const reduceMotion=matchMedia('(prefers-reduced-motion: reduce)');
 export const motionAllowed=()=>pref('motion')==='on'&&!reduceMotion.matches;
 let customization: Customization | undefined;
 let components: ComponentMap | undefined;
 export const appearanceProfile = () => customization;
-export const petSourceKey = (core: Core, project: string) => 'petSource.' + core + '.' + project;
-export function petPlugins(overview?: Overview) {
-  return overview?.plugins.filter(({enabled, manifest: {customization: ui}}) =>
-    enabled && (ui?.pet || ui?.images?.pet)).map(row => row.manifest) ?? [];
+export function petSource() {
+  const saved = viewPreferences.getItem('nuvora.petSource');
+  if (saved !== null) return saved;
+  // Carry forward an explicit choice from the last project used before the upgrade.
+  const last = viewPreferences.getItem('nuvora.lastProject');
+  const keys = viewPreferences.keys().filter(key => key.startsWith('nuvora.petSource.'));
+  for (const key of keys.sort((a,b) => Number(b.endsWith('.'+last)) - Number(a.endsWith('.'+last)))) {
+    const id = viewPreferences.getItem(key);
+    if (!id) continue;
+    const source = id === ':builtin' ? id : key.slice('nuvora.petSource.'.length) + '.' + id;
+    viewPreferences.setItem('nuvora.petSource', source);
+    return source;
+  }
+  viewPreferences.setItem('nuvora.petSource', '');
+  return '';
 }
 
-// Only swap the pet fields. Choosing a companion must preserve the active theme and components.
-export function withPetSource(profile: Customization | undefined, overview: Overview | undefined, core: Core, project: string) {
-  const key = petSourceKey(core, project), id = pref(key);
-  if (!id) return profile;
-  const source = petPlugins(overview).find(plugin => plugin.id === id)?.customization;
-  if (!source && id !== ':builtin') {
-    if (overview) localStorage.removeItem('nuvora.' + key);
-    return profile;
-  }
+export function withPetSource(profile: Customization | undefined, catalog?: PetCatalog) {
+  if (!catalog) return profile;
+  const source = catalog.selected;
+  if (!source && !profile?.pet && !profile?.images?.pet) return profile;
   return {
     ...(profile ?? {api: 1, permission: 'ui.customization'} as const),
     pet: source?.pet,
-    images: {...profile?.images, pet: source?.images?.pet},
+    images: {...profile?.images, pet: source?.image},
   };
 }
 const overrides = themeOverrides();

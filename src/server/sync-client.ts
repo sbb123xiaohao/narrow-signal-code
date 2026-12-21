@@ -1,11 +1,11 @@
-import {randomUUID} from 'node:crypto';
 import type {Store} from './store.js';
-import {Problem,nonempty,str} from '../shared/contracts.js';
+import {Problem,nonempty,clipText} from '../shared/contracts.js';
 import type {Core,Project} from '../shared/contracts.js';
 import {studioOrigin,type AccountSecurity,type SyncAccountState} from '../shared/account-security.js';
 import {validId} from '../sync/live-messages.js';
 import {LiveSync} from './live-sync.js';
-import {readCache} from '../shared/cache-usage.js';
+import {readSyncBackup,syncBackupBytes} from '../shared/sync-backup.js';
+import {sessionItemLimit} from '../shared/session-archive.js';
 import type {LiveConnection} from './live-sync.js';
 import {StudioUsage} from './studio-usage.js';
 import type {StudioUsageRecorder} from './studio-usage.js';
@@ -250,27 +250,22 @@ export class SyncClient {
     if(action==='push'){
       if(!project)throw new Problem(409,'project_required');
       const session=store.getSession(project.id,nonempty(b.session,80));
-      const title=(session.title||project.name).slice(0,150);
-      const messages=store.history(session.id,false,false,true);
-      const backup={version:1,core,title,messages:messages.map(m=>({role:m.role,text:m.text,created:m.created,origin:m.origin??m.id,input:m.input,output:m.output,cost:m.cost,model:m.model,duration:m.duration,cache:m.cache})),tasks:store.tasks(session.id).map(t=>({text:t.text,done:Boolean(t.done)}))};
+      const title=clipText(session.title.trim() || project.name.trim() || 'Narrow Signal',150);
+      const stats=store.db.prepare(`SELECT count(*) messages,coalesce(sum(length(cast(text AS blob))),0) bytes,
+        (SELECT count(*) FROM tasks WHERE session=?) tasks FROM messages WHERE session=?`).get(session.id,session.id)!;
+      if(Number(stats.messages)>sessionItemLimit || Number(stats.tasks)>sessionItemLimit || Number(stats.bytes)>syncBackupBytes)
+        throw new Problem(413,'sync_backup_large');
+      const backup={version:1,core,title,messages:store.textSnapshot(session.id),
+        tasks:store.tasks(session.id).map(t=>({text:t.text,done:Boolean(t.done)}))};
+      readSyncBackup(backup);
       return post('put',{title,backup});
     }
     if(action==='pull'){
       if(!project)throw new Problem(409,'project_required');
-      const {backup}=await post('get',{id:nonempty(b.id,80)});
-      if(backup?.version!==1||!Array.isArray(backup.messages)||backup.messages.length>5000||!Array.isArray(backup.tasks)||backup.tasks.length>5000)throw new Problem(400,'invalid_input');
-      if((backup.core??'work')!==core)throw new Problem(400,'core_mode');
-      const id=store.tx(()=>{
-        const id=store.session(project.id,nonempty(backup.title,150));
-        for(const m of backup.messages){
-          if(!['user','assistant'].includes(m.role))throw new Problem(400,'invalid_input');
-          const token=(value:unknown)=>typeof value==='number'&&Number.isSafeInteger(value)&&value>=0?value:null;
-          store.message({id:randomUUID(),origin:typeof m.origin==='string'&&m.origin.length<=80?m.origin:undefined,session:id,role:m.role,text:str(m.text,500000),created:Number.isSafeInteger(m.created)?m.created:Date.now(),parts:[],input:token(m.input),output:token(m.output),cost:typeof m.cost==='number'&&Number.isFinite(m.cost)&&m.cost>=0?m.cost:null,
-            model:typeof m.model==='string'&&m.model.length<=160?m.model:null,duration:token(m.duration),cache:readCache(m.cache,token(m.input))});
-        }
-        for(const t of backup.tasks)store.addTask(id,nonempty(t.text,400),t.done===true);
-        return id;
-      });return {id};
+      const data=await post('get',{id:nonempty(b.id,80)});
+      const backup=readSyncBackup(data.backup);
+      if(backup.core!==core)throw new Problem(400,'core_mode');
+      return store.restoreSession(project.id,backup.title,backup.messages.map(m=>({...m,parts:[]})),backup.tasks);
     }
     throw new Problem(404,'missing');
   }

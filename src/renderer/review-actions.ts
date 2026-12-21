@@ -1,5 +1,5 @@
 import { editReviewKey, type SessionView } from '../shared/contracts.js';
-import { applyMerge, showMerge } from '../web/file-merge.js';
+import { applyMerge, lockMerge, showMerge } from '../web/file-merge.js';
 import { api, modal } from '../web/ui.js';
 
 export function createReviewActions(host: {
@@ -10,7 +10,7 @@ export function createReviewActions(host: {
   return {
     async decide(action: string, id: string, element?: HTMLElement) {
       if (action === 'edit-merge') {
-        await showMerge(id);
+        await showMerge(id, element?.closest('form'));
         return;
       }
       if (action === 'edit-recover') {
@@ -54,13 +54,13 @@ export function createReviewActions(host: {
       const session = host.view()?.session.id;
       const button = form.querySelector<HTMLButtonElement>('#merge-apply');
       if (!session || !button || button.disabled) return;
-      button.disabled = true;
+      const unlock = lockMerge(form);
       try {
         await applyMerge(form);
         if (modal.open && form.isConnected) modal.close();
         if (host.view()?.session.id === session) await host.reload(session);
       } finally {
-        button.disabled = false;
+        unlock();
       }
     },
   };

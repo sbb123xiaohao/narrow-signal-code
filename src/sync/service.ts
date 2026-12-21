@@ -3,7 +3,8 @@ import fs from 'node:fs';
 import path from 'node:path';
 import {randomUUID} from 'node:crypto';
 import {DatabaseSync} from 'node:sqlite';
-import {Problem,nonempty} from '../shared/contracts.js';
+import {Problem,nonempty,requiredText} from '../shared/contracts.js';
+import {readSyncBackup} from '../shared/sync-backup.js';
 import {readBody,json,failure} from '../server/net.js';
 import {hash,same} from './auth.js';
 import {initializeLiveSync,liveRequest} from './live.js';
@@ -106,13 +107,16 @@ export async function serveSync(o:SyncOptions){
       if(route==='/v1/logout'){db.prepare('DELETE FROM tokens WHERE hash=?').run(scope);return json(res,{ok:true});}
       if(route==='/v1/list'){return json(res,{backups:db.prepare("SELECT id,title,created,COALESCE(json_extract(data,'$.core'),'work') AS core FROM backups WHERE user=? ORDER BY created DESC").all(user.id)});}
       if(route==='/v1/get'){
-        const row=db.prepare('SELECT data FROM backups WHERE user=? AND id=?').get(user.id,nonempty(b.id,80));
-        if(!row)throw new Problem(404,'missing');return json(res,{backup:JSON.parse(String(row.data))});
+        const row=db.prepare('SELECT data,title FROM backups WHERE user=? AND id=?').get(user.id,nonempty(b.id,80));
+        if(!row)throw new Problem(404,'missing');
+        const backup=JSON.parse(String(row.data));
+        if(backup && typeof backup==='object' && backup.title==null)backup.title=row.title;
+        return json(res,{backup});
       }
       if(route==='/v1/put'){
-        const title=nonempty(b.title,150),body=JSON.stringify(b.backup??null);
-        if(Buffer.byteLength(body)>2_500_000)throw new Problem(413,'attachment_large');
-        if(!b.backup||b.backup.version!==1||!Array.isArray(b.backup.messages)||!Array.isArray(b.backup.tasks))throw new Problem(400,'invalid_input');
+        const title=requiredText(b.title,150);
+        readSyncBackup(b.backup,title);
+        const body=JSON.stringify(b.backup);
         const id=billingTransaction(db,()=>{
           const {backupLimit}=subscription(db,String(user.id));
           if(Number(db.prepare('SELECT count(*) AS n FROM backups WHERE user=?').get(user.id)?.n)>=backupLimit)throw new Problem(409,'backup_full');

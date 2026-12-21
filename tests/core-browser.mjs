@@ -1,4 +1,5 @@
 import {knownPreferences,interfaceLanguage,openPreferences,openWorkspaceTool,openUsageSummary,paintAfter,whileResponseIsHeld} from './browser-preferences.mjs';
+import { chooseSavedModel } from './composer-model-helpers.mjs';
 import assert from 'node:assert/strict';
 import fs from 'node:fs/promises';
 import os from 'node:os';
@@ -150,9 +151,17 @@ try {
   await openPreferences(page);
   await page.locator('#modal .preftab[data-v=models]').click();
   assert.equal(await page.locator('#model-id').inputValue(), 'daily-ui');
-  assert.equal(await page.locator('.model-select option[value=":add-model"]').count(), 0);
   await page.keyboard.press('Escape');
   await page.locator('#modal').waitFor({state:'hidden'});
+  await page.locator('.model-select').click();
+  const dailyModels = page.locator('.composer-model-menu:popover-open');
+  const saved = dailyModels.locator('.composer-model-option[data-provider-id]');
+  await saved.first().waitFor();
+  const dailyProfiles = (await api('daily', 'bootstrap')).settings.providers;
+  assert.deepEqual(await saved.evaluateAll(rows => rows.map(row => row.dataset.providerId).sort()),
+    dailyProfiles.filter(p => p.model).map(p => p.id).sort());
+  await page.keyboard.press('Escape');
+  await dailyModels.waitFor({state:'hidden'});
 
   await openUsageSummary(page);
   await page.locator('.usage-scope').selectOption('core');
@@ -177,7 +186,7 @@ try {
   await page.reload(); await page.locator('#project-select').waitFor();
   assert.equal(await page.locator('.session-row[aria-current=page]').count(), 1);
   assert.notEqual(await page.locator('h1').innerText(), '主对话');
-  assert.equal(await page.locator('.model-select option:checked').innerText(), 'work-ui');
+  assert.equal(await page.locator('.model-select .model-name').innerText(), 'work-ui');
   await page.locator('[data-feature=files]').click();
   await page.locator('.file-row').filter({hasText:'sample.ts'}).click();
   await page.locator('.source-header button').last().click();
@@ -196,7 +205,7 @@ try {
   await page.locator('.mode-switch button').last().click();
   assert.equal(await page.locator('.composer-context-count').innerText(),'1');
   await page.locator('.composer-options-trigger').click();
-  await page.locator('#work-checks').check();
+  assert.equal(await page.locator('#work-checks').count(),0);
   await page.keyboard.press('Escape');
   await sendAndCheckUsage('Work marker','Work isolation reply');
   assert.equal(modelRequests.at(-1).model, 'work-ui');
@@ -261,7 +270,7 @@ try {
   const pluginRow=page.locator('.plugin-row').filter({hasText:'UI MCP'});
   await pluginRow.locator('[data-act=plugin-enable]').click();
   await closeDialog();
-  await page.locator('.plugin-select-row').filter({hasText:'UI MCP'}).getByRole('checkbox').check();
+  assert.equal(await page.locator('.plugin-select-row').filter({hasText:'UI MCP'}).getByRole('checkbox').count(),0);
   await closePanel();
   mcpCall={plugin:mcpPlugin.manifest.id,tool:mcpPlugin.manifest.tools[0].id,args:{values:[{label:'UI nested value'}]}};
   await page.locator('#prompt').fill('MCP marker');
@@ -282,11 +291,21 @@ try {
   await explore.getByText('项目探索',{exact:true}).waitFor();
   assert.match(await explore.innerText(),/包含未手动选择的文件/);
   const request=JSON.parse(browserRequests.filter(item=>item.route==='/api/prompt').at(-1).body);
-  assert.deepEqual(request.pluginIds,[]);
+  assert.equal(request.pluginIds,undefined);
   assert.deepEqual(request.files,[]);
   await explore.locator('button.primary').click();
   const read=page.locator('.tool-result').filter({hasText:'项目探索 / read-lines'});
   await read.getByText(/export const value/).waitFor();
+  await read.locator('.evidence-source').first().click();
+  await page.locator('.source-lines [data-line="1"].current-line').waitFor();
+  assert.equal(await page.locator('.source-warning').count(),0);
+  assert.equal(await page.locator('.context-chips button').count(),0);
+  await fs.writeFile(path.join(root,'sample.ts'),'export const value = 2;\n');
+  await page.locator('.source-tools .icon-button').last().click();
+  await page.locator('.source-warning').waitFor();
+  assert.match(await page.locator('.source-lines').textContent(),/value = 2/);
+  await fs.writeFile(path.join(root,'sample.ts'),'export const value = 1;\n');
+  await closePanel();
   await read.getByRole('button',{name:'加入编辑上下文'}).click();
   await page.locator('.context-chips button[title="sample.ts"]').waitFor();
   assert.match(await read.innerText(),/SHA-256 [a-f0-9]{12}/);
@@ -314,7 +333,7 @@ try {
   assert.equal(await page.locator('h1').innerText(),'主对话');
   assert.equal(await page.locator('.context-chips button').count(),0);
   assert.equal(await page.locator('.message').count(),0);
-  assert.equal(await page.locator('.model-select option:checked').innerText(),'daily-ui');
+  assert.equal(await page.locator('.model-select .model-name').innerText(),'daily-ui');
   await sendAndCheckUsage('Daily marker','Daily isolation reply');
   assert.equal(modelRequests.at(-1).model,'daily-ui');
   const dailyRequest=browserRequests.filter(request=>request.route==='/api/prompt').at(-1);
@@ -325,6 +344,7 @@ try {
   const dailyView=await api('daily','session?id='+dailySession);
   await openUsageSummary(page);
   assert.equal(await page.locator('[data-usage=input]').innerText(),'11');
+  assert.equal(await page.locator('[data-usage=cache-hit]').count(),0);
   assert.equal(await page.locator('[data-usage=output]').innerText(),'4');
   assert.equal(await page.locator('.usage-scope option[value=project]').count(),0);
   assert.equal(dailyView.tasks.length,0); assert.equal(dailyView.edits.length,0);
@@ -363,7 +383,7 @@ try {
   assert.match((await abandoned).failure().errorText, /ERR_ABORTED/);
   await releaseDaily();
   await page.unroute('**/api/workspace*');
-  assert.equal(await page.locator('.model-select option:checked').innerText(), 'work-ui');
+  assert.equal(await page.locator('.model-select .model-name').innerText(), 'work-ui');
   await page.locator('.message.assistant').getByText('Work isolation reply',{exact:true}).waitFor();
 
   const {settings} = await api('work', 'bootstrap');
@@ -406,7 +426,7 @@ try {
     assert.ok(response.ok);
     assert.match(await response.text(), /"event":"done"/);
     assert.equal((await capturedHistory.promise).boot.settings.active, originalModel.id);
-    await modelSelect.selectOption(alternateModel.id);
+    await chooseSavedModel(page, alternateModel.id);
     await waitForModel(alternateModel);
     await todoInput.focus();
   } finally {
@@ -415,7 +435,7 @@ try {
   await page.locator('.message.user').getByText(otherMessage, {exact:true}).waitFor();
   assert.equal(await todoInput.inputValue(), todoDraft);
   assert.ok(await todoInput.evaluate(input => input === document.activeElement));
-  const modelAfterHistory = await modelSelect.inputValue();
+  const modelAfterHistory = await modelSelect.evaluate(button => button.value);
 
   await page.reload();
   await waitForModel(alternateModel);
@@ -431,8 +451,9 @@ try {
   try {
     await Promise.all([
       page.waitForRequest('**/api/settings'),
-      modelSelect.selectOption(originalModel.id),
+      chooseSavedModel(page, originalModel.id),
     ]);
+    assert.equal(await modelSelect.isDisabled(), true);
     sendDisabled = await sendButton.isDisabled();
     await prompt.press('ControlOrMeta+Enter');
     draftDuringSave = await prompt.inputValue();

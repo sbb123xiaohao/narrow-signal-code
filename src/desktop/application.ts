@@ -7,7 +7,7 @@ import { startServer } from '../server/http.js';
 import { desktopNotifications } from './notifications.js';
 import { desktopStartup } from './startup.js';
 import { nativeScheduler } from './scheduler.js';
-import { desktopModelVault } from './model-vault.js';
+import { desktopModelVault, desktopPlanProtection } from './model-vault.js';
 import { scheduleTick, workspaceHome } from '../server/schedule-tick.js';
 import { updateControl } from '../server/update-control.js';
 import type { ReleaseManager } from '../server/releases.js';
@@ -25,11 +25,8 @@ export async function startDesktop(releases: ReleaseManager, trial?:DesktopTrial
   const scheduled=process.argv.includes('--schedule-tick');
   const scheduledHome=scheduled&&process.argv.find(arg=>arg.startsWith('--schedule-home='))?.slice('--schedule-home='.length);
   const workspace=trial?.lease.dir??(scheduledHome&&path.isAbsolute(scheduledHome)?scheduledHome:workspaceHome());
-  const vault=desktopModelVault(app.getPath('userData'),workspace);
-  const chatGptProtection = process.platform==='win32' && safeStorage.isEncryptionAvailable() ? {
-    encrypt: (text: string) => safeStorage.encryptString(text).toString('base64'),
-    decrypt: (text: string) => safeStorage.decryptString(Buffer.from(text,'base64')),
-  } : undefined;
+  const vault=desktopModelVault(app.getPath('userData'),workspace,safeStorage);
+  const chatGptProtection=desktopPlanProtection(safeStorage);
   let service:Awaited<ReturnType<typeof startServer>>|undefined;
   let opening:Promise<void>|undefined;
   let main:BrowserWindow|null=null;
@@ -52,15 +49,18 @@ export async function startDesktop(releases: ReleaseManager, trial?:DesktopTrial
   const updater=desktopUpdates(signedUpdates,url=>shell.openExternal(url));
   const backgroundError=(error:unknown)=>console.error('Narrow Signal background task failed',error instanceof Error?error.message:'');
   const pet = desktopPet(app.getPath('userData'), () => {
-    if (!main && !opening) { void show(true).catch(backgroundError); return; }
-    void show().then(() => main?.webContents.send('desktop-pet:open-chat')).catch(backgroundError);
+    if (quitting || !main || main.isDestroyed()) return;
+    const target = main;
+    void show().then(() => {
+      if (target === main && !target.isDestroyed()) target.webContents.send('desktop-pet:open-chat');
+    }).catch(backgroundError);
   }, backgroundError);
-  const show=(companion = false)=>{
+  const show=()=>{
     foreground=true;
-    return opening??=openWindow(companion).finally(()=>{opening=undefined;});
+    return opening??=openWindow().finally(()=>{opening=undefined;});
   };
 
-  async function openWindow(companion: boolean) {
+  async function openWindow() {
     if(main){if(main.isMinimized())main.restore();main.show();main.focus();return;}
     if(!service) {
       const portFile=path.join(app.getPath('userData'),'workspace-port');
@@ -97,7 +97,7 @@ export async function startDesktop(releases: ReleaseManager, trial?:DesktopTrial
     main.webContents.on('will-navigate',(e,url)=>{if(new URL(url).origin!==origin)e.preventDefault();});
     main.webContents.session.setPermissionRequestHandler((_wc,_permission,callback)=>callback(false));
     main.on('closed',()=>{main=null;});
-    await main.loadURL(new URL(companion ? '/workbench.html?core=daily&companion=1' : '/workbench.html?core=work',origin).href);
+    await main.loadURL(new URL('/workbench.html?core=work',origin).href);
     if(trial&&!healthy){
       await Promise.all(['work','daily'].map(async core=>{
         const reply=await fetch(origin+'/api/bootstrap',{signal:AbortSignal.timeout(6_000),

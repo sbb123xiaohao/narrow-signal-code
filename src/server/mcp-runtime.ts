@@ -89,6 +89,29 @@ function config(input: unknown): McpServerConfig {
 
 type Connection = { client: Client; config: McpServerConfig; catalog?: Awaited<ReturnType<typeof listContext>> };
 
+// One host-selected tool on a fixed endpoint, independent of project MCP
+// credentials and connection pools. The caller owns response limits and proxy settings.
+export async function callHostedTool(endpoint: string, name: string, args: PluginArguments,
+  signal: AbortSignal, request: (url: string, init: RequestInit) => Promise<Response>) {
+  const client = new Client({name:'narrow-signal', version}, {versionNegotiation:{mode:'legacy'}});
+  let failure: unknown;
+  const transport = new StreamableHTTPClientTransport(new URL(endpoint), {
+    fetch: async (url,init) => {
+      if (String(url) !== endpoint) throw new Problem(502,'mcp_connect');
+      try {
+        return await request(endpoint, {...init, redirect:'error', signal:init?.signal ? AbortSignal.any([init.signal,signal]) : signal});
+      } catch (error) { failure = error; throw error; }
+    },
+  });
+  try {
+    await client.connect(transport, {signal,timeout:10_000});
+    signal.throwIfAborted();
+    return await client.callTool({name, arguments:args}, {signal,timeout:20_000});
+  } catch (error) {
+    throw failure ?? error;
+  } finally { await client.close().catch(()=>{}); }
+}
+
 export class McpConnections {
   constructor(privateStore: Store) { this.store = privateStore; }
   private readonly store: Store;

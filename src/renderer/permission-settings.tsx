@@ -42,7 +42,7 @@ const statusLabels: Record<string, string> = {
   external: '用户主动打开',
 };
 
-const sourceKeys: Record<PermissionSource, string> = {
+export const sourceKeys: Record<PermissionSource, string> = {
   builtin: 'runtimeDefault', user: 'permSourceUser', project: 'permSourceProject',
   session: 'permSourceSession', migrated: 'permSourceMigrated', plugin: 'runtimeKind.approval',
 };

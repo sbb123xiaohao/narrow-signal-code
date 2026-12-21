@@ -74,10 +74,10 @@ const model=http.createServer(async(req,res)=>{let body='';for await(const x of 
    assert.equal(request.messages.length,2);
    text='Saved scheduled reply.';
  } else text=system.includes('Draft a Narrow Signal plugin')?JSON.stringify({...examplePlugin,modes:['plan','build'],version:'1.1.0'}):
-   system.includes('User-selected Narrow Signal tools')?structured('Run word count.',{plugins:[{plugin:'text-stats',tool:'count',args:{text:'Hello World'}}]}):
+   system.includes('text-stats') && String(request.messages.at(-1)?.content).includes('selected')?structured('Run word count.',{plugins:[{plugin:'text-stats',tool:'count',args:{text:'Hello World'}}]}):
    sends++===0?structured('可以开始。',{tasks:['修改常量']}):
      structured('改动如下。',{edits:[{path:'sample.ts',content:'export const value = 2;\n'}]});
- res.writeHead(200,{'Content-Type':'text/event-stream'});res.write('data: '+JSON.stringify({choices:[{delta:{content:text}}]})+'\n\n');res.end('data: '+JSON.stringify({choices:[{finish_reason:'stop'}],usage:{prompt_tokens:12,completion_tokens:8}})+'\n\ndata: [DONE]\n\n');});
+ res.writeHead(200,{'Content-Type':'text/event-stream'});res.write('data: '+JSON.stringify({choices:[{delta:{content:text}}]})+'\n\n');res.end('data: '+JSON.stringify({choices:[{finish_reason:'stop'}],usage:{prompt_tokens:12,completion_tokens:8,prompt_tokens_details:{cached_tokens:9}}})+'\n\ndata: [DONE]\n\n');});
 await new Promise(r=>model.listen(0,'127.0.0.1',r));const base='http://127.0.0.1:'+model.address().port+'/v1';
 const nativeReminders={supported:()=>true,prepare:()=>true,notify:async()=>true};
 let signInEnabled=false;
@@ -184,7 +184,7 @@ try{
  assert.deepEqual(await options(advancedEffort),['default','high','xhigh','max']);
  await modelForm.locator('.preferences-save button').click();
  await page.locator('#modal').waitFor({state:'hidden'});
- assert.equal(await page.locator('.model-select option:checked').innerText(),'ui-fixture');
+ assert.equal(await page.locator('.model-select .model-name').innerText(),'ui-fixture');
  checks.push('Solid default route and native model discovery/save');
  const effort = page.getByRole('combobox',{name:'Reasoning effort'});
  assert.deepEqual(await options(effort),['default','high','xhigh','max']);
@@ -267,6 +267,8 @@ try{
  assert.equal(await page.locator('[data-usage=input]').innerText(),'12');
  assert.equal(await page.locator('[data-usage=output]').innerText(),'8');
  assert.equal(await page.locator('[data-usage=turns]').innerText(),'1');
+ assert.equal(await page.locator('[data-usage=cache-hit]').innerText(),'75%');
+ assert.equal(await page.locator('[data-usage=cache-hit]').getAttribute('title'),'9 / 12');
  await openUsageSummary(page);
  await page.locator('.usage-scope').selectOption('project');
  assert.equal(await page.locator('[data-usage=input]').innerText(),'12');
@@ -276,7 +278,9 @@ try{
  await openUsageSummary(page);
  await page.locator('.usage-scope').selectOption('session');
  await page.keyboard.press('Escape');
- await page.locator('.plan-review .button.primary').click();
+ await whileResponseIsHeld(page,'**/api/plan',()=>page.locator('.plan-review .button.primary').click(),async()=>{
+   assert.equal(await page.locator('.plan-review .button:disabled').count(),2);
+ });
  if(await taskToggle.getAttribute('aria-expanded')==='false')await taskToggle.click();
  await page.locator('.tasks li').getByText('Renderer plan step',{exact:true}).waitFor();
  assert.equal(await page.locator('.task-list').count(),1);
@@ -440,15 +444,13 @@ try{
  await act('plugin-enable').click();
  await closeModal();
  const nativePlugin=page.locator('.plugin-select-row').filter({hasText:examplePlugin.id});
- await nativePlugin.locator('input[type=checkbox]').check();
+ assert.equal(await nativePlugin.locator('input[type=checkbox]').count(),0);
  await closePanel();
  await page.locator('.mode-switch button').first().click();
  assert.equal(await page.locator('.selection-chips button').count(),0);
  await page.locator('.mode-switch button').last().click();
  await page.locator('.composer-options-trigger').click();
- await page.locator('[data-compose-picker=plugins]').click();
- await page.locator('#composer-options').getByRole('checkbox',{name:/Text statistics/}).check();
- assert.equal(await page.locator('#composer-options .compose-extension-list button').count(),0);
+ assert.equal(await page.locator('#composer-options [data-compose-picker=plugins]').count(),0);
  await page.keyboard.press('Escape');
  await send('Run the selected text plugin');
  const pending=page.locator('.tool-review').filter({hasText:'text-stats'});
@@ -456,9 +458,7 @@ try{
  assert.equal(await page.locator('.tool-result').filter({hasText:examplePlugin.id}).count(),0);
  await pending.locator('button.primary').click();
  await page.locator('.tool-result pre').getByText(/"words":\s*2/).waitFor();
- await openWorkspaceTool(page,'plugins');
- await page.locator('.plugin-select-row').filter({hasText:examplePlugin.id}).locator('input[type=checkbox]').check();
- await closePanel();await send('Reject this selected plugin request');
+ await send('Reject this selected plugin request');
  await page.locator('.tool-review').getByRole('button',{name:'Reject',exact:true}).click();
  await page.locator('.tool-result').last().getByText('Rejected',{exact:true}).waitFor();
  checks.push('plugin activation/selection, explicit approval and result');
@@ -469,7 +469,7 @@ try{
  await theme.locator('[data-act=plugin-enable]').click();
  await closeModal();
  const nativeTheme=page.locator('.plugin-select-row').filter({hasText:'Deep Blue'});
- await nativeTheme.getByRole('button',{name:'Apply theme',exact:true}).click();
+ assert.equal(await nativeTheme.getByRole('button',{name:'Apply theme',exact:true}).count(),0);
  await page.locator('html[data-plugin-theme]').waitFor();
  await nativeTheme.getByRole('button',{name:'Disable',exact:true}).click();
  await page.locator('html[data-plugin-theme]').waitFor({state:'detached'});
@@ -528,7 +528,7 @@ try{
  await importReview.getByRole('button',{name:'Install plugin',exact:true}).click();
  const importedPlugin=page.locator('.plugin-row').filter({hasText:'Imported fixture tool'});
  await importedPlugin.locator('[data-act=plugin-enable]').click();
- await importedPlugin.locator('[data-act=plugin-components-apply]').click();
+ await importedPlugin.locator('[data-act=plugin-components-reset]').waitFor();
  const widget=page.locator('iframe[data-component-widget=composer]');
  await page.frameLocator('iframe[data-component-widget=composer]').getByText('Composer extension fixture',{exact:true}).waitFor();
  assert.equal(await page.locator('#composer').evaluate(node=>getComputedStyle(node).backgroundColor),'rgb(254, 220, 186)');
@@ -569,12 +569,17 @@ try{
  ]);
  await page.getByRole('button',{name:'two-pages.pdf',exact:true}).click();
  await page.locator('.attachment-preview').getByText('PDF preview text',{exact:true}).waitFor();
+ assert.equal(await page.locator('#pdf-ocr-editor').isVisible(),false);
+ assert.equal(await page.locator('[data-act=pdf-ocr-cancel]').isVisible(),false);
  await page.getByRole('button',{name:'Next page',exact:true}).click();
  await page.locator('.attachment-preview').getByText('Second PDF page',{exact:true}).waitFor();
  await page.getByRole('button',{name:'Send only this page',exact:true}).click();
  assert.equal(await page.locator('#pdf-send-count').innerText(),'Pages to send 1 / 2');
  assert.match(await page.locator('.attachment-preview-meta').innerText(),/Pages read 2 \/ 2/);
  await act('close').click();
+ const attachmentStatus=name=>page.locator('.attachment-chip').filter({hasText:name}).locator('.attachment-selection');
+ assert.equal(await attachmentStatus('two-pages.pdf').innerText(),'Pages to send 1');
+ assert.equal(await attachmentStatus('scan.pdf').innerText(),'No pages selected to send');
  await page.getByRole('button',{name:'notes.docx',exact:true}).click();
  await page.locator('#word-preview').getByText('Word preview <content>',{exact:true}).waitFor();
  assert.equal(await page.locator('#word-preview h1.word-page-break strong').innerText(),'Word preview <content>');
@@ -582,19 +587,24 @@ try{
  assert.deepEqual(await page.locator('#word-preview table tr td').allTextContents(),['Region','Shanghai']);
  await act('close').click();
  await page.getByRole('button',{name:'ocr-sample.png',exact:true}).click();
+ assert.equal(await page.locator('[data-act=attachment-ocr-cancel]').isVisible(),false);
  await page.locator('#attachment-ocr-language').selectOption('chi_sim+eng');
  await page.getByRole('button',{name:'Recognize image text',exact:true}).click();
  const recognizedText=page.locator('#attachment-ocr-result textarea');
  await recognizedText.waitFor({timeout:35_000});
+ assert.equal(await page.locator('[data-act=attachment-ocr-cancel]').isVisible(),false);
  const textFromImage=await recognizedText.inputValue();
  assert.match(textFromImage,/NUVORA OCR 4829/);
  assert.match(textFromImage,/本地文字识别/);
  await recognizedText.fill('Edited recognition Local Review 4829');
  await page.getByLabel('Send recognized text only').check();
  await act('close').click();
+ assert.equal(await attachmentStatus('ocr-sample.png').innerText(),'Send recognized text only');
  await page.locator('#prompt').fill('Document lookup token');
  await page.locator('#composer button[type=submit]').click();
  await page.getByText('Select at least one page with text in the PDF preview.',{exact:true}).waitFor();
+ assert.equal(await page.locator('.message-failure').count(),0);
+ assert.equal(await page.locator('#prompt').inputValue(),'Document lookup token');
  const offOrigin=[];
  const checkPdfRequests=request=>{if(/^https?:/.test(request.url())&&!request.url().startsWith(app.address+'/'))offOrigin.push(request.url());};
  context.on('request',checkPdfRequests);
@@ -620,6 +630,7 @@ try{
  await page.getByRole('button',{name:'Send only this page',exact:true}).click();
  assert.equal(await page.locator('#pdf-send-count').innerText(),'Pages to send 1 / 3');
  await act('close').click();
+ assert.equal(await attachmentStatus('scan.pdf').innerText(),'Pages to send 1');
  await page.getByRole('button',{name:'scan.pdf',exact:true}).click();
  assert.equal(await page.locator('#pdf-preview-page').inputValue(),'2');
  assert.equal(await pdfEditor.inputValue(),'Corrected scanned page 205');
@@ -632,6 +643,7 @@ try{
  await page.getByText('Read the attachment text.',{exact:true}).last().waitFor();
  await page.locator('.message.assistant .message-details summary').last().click();
  await page.locator('.message.assistant .turn-usage').last().waitFor();
+ assert.equal(await page.locator('.message.assistant .turn-usage').last().locator('[data-cache-hit] b').innerText(),'75%');
  assert.match(documentRequests[0],/\[PDF page 2\][\s\S]*Second PDF page[\s\S]*Word preview <content>[\s\S]*Region[\s\S]*Shanghai/);
  assert.doesNotMatch(documentRequests[0],/PDF preview text|data:image/);
  assert.match(documentRequests[0],/Edited recognition Local Review 4829/);
@@ -653,6 +665,9 @@ try{
  await openUsageSummary(page);
  await act('usage-report').click();
  await page.locator('#usage-report-result').waitFor();
+ await page.locator('#usage-report-result .usage-table td').filter({hasText:'75%'}).first().waitFor();
+ assert.match(await page.locator('#usage-report-result [data-cache-coverage]').innerText(),/Replies with cache counts.*Tokens/);
+ checks.push('cache hit rate matches reported input in reply details, sidebar and per-model usage');
  const usageDownload=page.waitForEvent('download');
  await page.locator('#usage-export').click();assert.match((await usageDownload).suggestedFilename(),/\.csv$/);
  const reportFilters=page.locator('#usage-report-filters');
@@ -714,13 +729,18 @@ try{
  await page.locator('[data-act=personal-toggle][data-v=pet]').check();
  await closeModal();
  await page.locator('.pet-button').waitFor();
+ const currentLocation=page.url();
+ await page.locator('#prompt').fill('Retain this draft');
  await page.locator('.pet-button').click();await page.locator('#companion-status').waitFor();
  await act('companion-chat').click();
- await page.waitForURL(url=>url.pathname==='/daily');
- await page.getByRole('heading',{name:'Workspace companion',exact:true}).waitFor();
+ await page.locator('#prompt:focus').waitFor();
+ assert.equal(page.url(),currentLocation);
+ assert.equal(await page.locator('#prompt').inputValue(),'Retain this draft');
+ await page.locator('#prompt').fill('');
+ await page.getByRole('button',{name:'Daily',exact:true}).click();
  await page.locator('.daily-appearance .user-bg').waitFor();
  await page.getByRole('button',{name:'Work',exact:true}).click();await page.locator('#project-select').waitFor();
- checks.push('shared appearance and direct Work-to-Daily companion conversation');
+ checks.push('shared appearance and in-place companion chat with preserved draft');
  const next=new Date(Date.now()+3600000-new Date().getTimezoneOffset()*60000);
  await preferences('personalization');await act('reminders').click();
  const recurringForm=page.locator('#reminder-form');

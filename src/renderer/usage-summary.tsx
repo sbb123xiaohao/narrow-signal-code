@@ -2,6 +2,7 @@ import { Show, createMemo, createSignal } from 'solid-js';
 import { BarChart3, ChevronDown } from 'lucide-solid';
 import type { ChatMessage, Core, TokenUsage, UsageScope, UsageTotals } from '../shared/contracts.js';
 import { t } from '../web/i18n.js';
+import { cacheHitRate } from '../shared/cache-usage.js';
 
 export function UsageSummary(props: {
   core: Core;
@@ -58,6 +59,17 @@ export function UsageSummary(props: {
         <Show when={totals().cache}>{cache => <>
           <div><dt>{label('cacheRead')}</dt><dd>{count(cache().read)}</dd></div>
           <div><dt>{label('cacheWrite')}</dt><dd>{count(cache().write)}</dd></div>
+          <Show when={cache().input>0}>
+            <div class="usage-cache-rate" style={{'--hit':100*cache().read/cache().input+'%'}}>
+              <dt>{label('cacheHitRate')}</dt>
+              <dd data-usage="cache-hit" title={count(cache().read)+' / '+count(cache().input)}>
+                {cacheHitRate(cache().read,cache().input,props.locale)}
+              </dd>
+            </div>
+            <Show when={cache().read===0}>
+              <div class="usage-cache-note"><dt>{label('cacheNoHit')}</dt><dd>{count(cache().read)} / {count(cache().input)}</dd></div>
+            </Show>
+          </Show>
         </>}</Show>
       </dl>
       <Show when={props.busy}><div class="usage-summary-live" role="status"><span>{label('liveUsage')}</span><b>{props.live ? (props.live.input === null ? '—' : count(props.live.input)) + ' / ' + (props.live.output === null ? '—' : count(props.live.output)) : '— / —'}</b></div></Show>

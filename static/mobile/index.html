@@ -41,9 +41,15 @@
     <div class="card thread-card">
       <label>会话 <select id="threads" aria-label="会话"></select></label>
       <form id="create" class="row"><input name="title" aria-label="新会话名称" maxlength="120" placeholder="新会话名称" required><button>新建</button></form>
+      <details id="saved-drafts" hidden>
+        <summary>已移除会话的草稿</summary>
+        <p>可选中文字复制。退出账号或刷新网页后清除。</p>
+        <div id="draft-texts"></div>
+      </details>
     </div>
     <section id="conversation" class="card" hidden aria-label="当前会话">
-      <p id="history-note"></p>
+      <button type="button" id="earlier" hidden>查看更早的消息</button>
+      <p id="history-note" role="status"></p>
       <ol id="messages" aria-label="消息"></ol>
       <form id="compose">
         <label>消息 <textarea name="text" maxlength="12000" rows="3" required placeholder="输入消息"></textarea></label>

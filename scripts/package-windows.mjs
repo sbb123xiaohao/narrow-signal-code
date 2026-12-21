@@ -1,4 +1,5 @@
 import fs from 'node:fs';
+import os from 'node:os';
 import { appIdentity, toastActivator } from '../src/desktop/windows-identity.ts';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -63,6 +64,19 @@ function ensureApplicationIcon(exe) {
       expected.some(({ data }) => !actual.some(item => bytes(item).equals(bytes(data))))) {
     throw new Error('The first executable icon group must match static/icon.ico.');
   }
+}
+
+// Keep setup-only code out of both the installed app and its ASAR. Compile
+// the same native module for signed, unsigned and prebuilt payloads.
+function buildSetupPlugin(directory, signed) {
+  const output = path.join(directory, 'NarrowSetup.dll');
+  run(process.env.NUVORA_ZIG || 'zig', [
+    'cc', '-target', 'x86_64-windows-gnu', '-shared', '-Os', '-s', '-Wall', '-Wextra', '-Werror',
+    'windows/setup-ui.c', 'windows/setup-running.c', '-o', output,
+    '-lgdiplus', '-lgdi32', '-luser32', '-lcomctl32', '-lshell32', '-lole32',
+  ], 'Windows setup controls (set NUVORA_ZIG to the Zig executable)');
+  ensureWindowsX64(output, 'The setup controls');
+  if (signed) run(process.execPath, [fileURLToPath(import.meta.url), '--sign-file', output], 'Setup controls signing');
 }
 
 function ensurePayload(app) {
@@ -139,11 +153,17 @@ if (args[0] === '--sign-file') {
   }
   ensurePayload(app);
   const prefix = process.platform === 'win32' ? '/' : '-';
-  run(compiler(), [
-    prefix + 'WX', prefix + 'INPUTCHARSET', 'UTF8',
-    ...Object.entries(symbols).map(([key, input]) => prefix + 'D' + key + '=' + input),
-    path.join(root, 'windows', 'installer.nsi'),
-  ], 'NSIS installer compiler');
+  const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'narrow-setup-'));
+  try {
+    buildSetupPlugin(directory, signed);
+    run(compiler(), [
+      prefix + 'WX', prefix + 'INPUTCHARSET', 'UTF8', prefix + 'DSETUP_PLUGINS=' + directory,
+      ...Object.entries(symbols).map(([key, input]) => prefix + 'D' + key + '=' + input),
+      path.join(root, 'windows', 'installer.nsi'),
+    ], 'NSIS installer compiler');
+  } finally {
+    fs.rmSync(directory, { recursive:true, force:true });
+  }
   ensureWindowsX64(output, 'The installer');
   console.log(output);
 }

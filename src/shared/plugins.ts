@@ -3,7 +3,7 @@ import type { AuditDecision, PermissionSource, SandboxBackend } from './permissi
 import type { Customization } from './customization.js';
 
 export const pluginModes: readonly Mode[] = ['chat', 'plan', 'build'];
-export const pluginSelectionLimit = 4;
+export const projectPluginLimit = 48;
 export const pluginManifestLimit = 64_000;
 export const pluginIdPattern = /^[a-z][a-z0-9-]{0,47}$/;
 
@@ -20,6 +20,12 @@ export function pluginFitsCore(modes:readonly Mode[],selectedFiles:boolean,core:
 
 export function pluginUsesNode(tools: readonly PluginTool[]) {
   return tools.some(tool => tool.runtime === 'node');
+}
+
+export function providesAppearance(plugin: PluginManifest) {
+  const ui = plugin.customization;
+  return Boolean(plugin.theme || ui?.light || ui?.dark || ui?.interface || ui?.variables ||
+    ui?.intro || ui?.images?.background || ui?.images?.intro);
 }
 
 export interface PluginParameter {

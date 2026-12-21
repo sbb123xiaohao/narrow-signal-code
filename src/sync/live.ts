@@ -1,7 +1,7 @@
 import type { DatabaseSync } from 'node:sqlite';
-import { Problem, nonempty } from '../shared/contracts.js';
+import { Problem, requiredText } from '../shared/contracts.js';
 import type { LiveMessage, SharedConversation, SyncPosition } from '../shared/live-sync.js';
-import { liveBatchCount, messageBatch, readLiveMessage, sequence, threadId } from './live-messages.js';
+import { liveBatchCount, messageBatch, readLiveMessage, sequence, threadId, verifyLiveContent } from './live-messages.js';
 
 const maxThreads=100, maxMessages=20_000, maxBytes=64*1024*1024;
 type Thread=SharedConversation & { bytes: number };
@@ -47,7 +47,7 @@ export function liveRequest(db:DatabaseSync,route:string,owner:string,body:Recor
     return {thread:{id,title,updated,count}};
   }
   if(route==='create'){
-    const title=nonempty(body.title,120);
+    const title=requiredText(body.title,120);
     return transaction(db,()=>{
       const existing=lookup();
       if(existing)return {id};
@@ -78,11 +78,15 @@ export function liveRequest(db:DatabaseSync,route:string,owner:string,body:Recor
     if(after>thread.count)throw new Problem(409,'live_cursor');
     let count=thread.count, addedBytes=0;
     const acks:SyncPosition[]=[];
-    const previous=db.prepare('SELECT seq FROM live_messages WHERE thread=? AND origin=?');
+    const previous=db.prepare('SELECT seq,data FROM live_messages WHERE thread=? AND origin=?');
     const insert=db.prepare('INSERT INTO live_messages(thread,seq,origin,data) VALUES(?,?,?,?)');
     for(const message of uploads){
       const stored=previous.get(id,message.origin);
-      if(stored){acks.push({origin:message.origin,seq:Number(stored.seq)});continue;}
+      if(stored){
+        verifyLiveContent(JSON.parse(String(stored.data)),message);
+        acks.push({origin:message.origin,seq:Number(stored.seq)});
+        continue;
+      }
       if(count>=maxMessages)throw new Problem(409,'live_quota');
       const data=JSON.stringify(message);
       addedBytes+=Buffer.byteLength(data);

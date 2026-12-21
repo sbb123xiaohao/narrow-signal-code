@@ -55,6 +55,8 @@ function componentsForm(components?: ComponentMap) {
         <label class="field"><span>${E(t('customCorners'))} (px)</span><input type="number" min="0" max="32" name="${prefix}radius" value="${style?.radius ?? ''}"></label>
         ${name === 'reasoning' ? select(prefix + 'control', 'reasoningControlStyle', reasoningControls, item?.reasoning?.control)
           + text(prefix + 'label', 'reasoningControlLabel', item?.reasoning?.label, 32) : ''}
+        ${name === 'generation' ? `<label class="field"><span>${E(t('replyPhrasesLabel'))}</span>
+          <textarea rows="4" name="${prefix}phrases" placeholder="${E(t('thinkingNow'))}">${E(item?.phrases?.join('\n'))}</textarea></label>` : ''}
         </div></details>`;
     }).join('')}
     </details>`;
@@ -151,7 +153,9 @@ export async function saveCustomization(form: HTMLFormElement, data: FormData, a
     const control = reasoningControls.find(value => value === field(prefix + 'control'));
     const label = field(prefix + 'label');
     const reasoning = name === 'reasoning' && (control || label) ? {control, label} : undefined;
-    if (hasStyle || widget || reasoning) components[name] = {
+    const phrases = name === 'generation' ? field(prefix + 'phrases')?.split(/\r?\n/).map(line => line.trim()).filter(Boolean) : undefined;
+    if (hasStyle || widget || reasoning || phrases?.length) components[name] = {
+      ...(phrases?.length ? {phrases} : {}),
       ...(hasStyle ? {style} : {}), ...(widget ? {widget} : {}), ...(reasoning ? {reasoning} : {}),
     };
   }

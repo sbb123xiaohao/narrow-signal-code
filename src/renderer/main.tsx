@@ -1,3 +1,4 @@
+import { rememberPosition, tabPosition, viewPreferences } from '../web/view-preferences.js';
 import '../../static/desktop-pet/avatar.css';
 import { pluginLabels } from '../shared/plugin-labels.js';
 import { For, Show, batch, createSignal, createEffect, createMemo, onCleanup, onMount } from 'solid-js';
@@ -7,15 +8,17 @@ import {
   ChevronRight, Ellipsis, FileCode2, FolderOpen, ListTodo, MessageSquarePlus,
   MessagesSquare, PanelLeft, Pin,
   Plus, Puzzle, Search, Settings2, ShieldCheck, X,
-  Command, BookOpen,
+  Command, BookOpen, Archive, BarChart3, Bell, Bot, Boxes, Clock, Gauge, GitBranch, Keyboard,
+  Palette, Pencil, TextCursorInput, ArrowLeftRight,
 } from 'lucide-solid';
 import type { Core, HistoryMatch, Overview, Project, Provider, Session, SessionView, WorkspaceSnapshot } from '../shared/contracts.js';
-import type { PluginCall } from '../shared/plugins.js';
+import { clipText, promptTextLimit } from '../shared/contracts.js';
+import { providesAppearance, type PluginCall } from '../shared/plugins.js';
 import type { ApprovalMode } from '../shared/permissions.js';
 import { coreFromLocation } from '../shared/core-routing.js';
-import { applyAppearanceProfile, applyTheme, motionAllowed, paintBg, pref, readPluginMedia, restoreAppearance, setPref, withPetSource } from '../web/appearance.js';
+import { applyAppearanceProfile, applyTheme, motionAllowed, paintBg, petSource, pref, readPluginMedia, restoreAppearance, setPref, withPetSource } from '../web/appearance.js';
 import { connectPet, syncDesktopCompanion } from '../web/companion.js';
-import { updateDesktopPetVisibility } from '../web/personalization.js';
+import { readDesktopPetVisibility, updateDesktopPetVisibility } from '../web/personalization.js';
 import { err, lang, setLang, t } from '../web/i18n.js';
 import { api, projectId, setCore as setRequestCore, setProject } from '../web/ui.js';
 import type { WorkspaceBoot } from '../web/state.js';
@@ -33,19 +36,23 @@ import { createConversation } from './conversation.js';
 import { ConversationMessages } from './conversation-messages.js';
 import { pluginViews, PluginScreen } from './plugin-views.js';
 import { Composer } from './composer.js';
-import { CommandPalette } from './command-palette.js';
+import { CommandPalette, type CommandItem } from './command-palette.js';
 import { SessionActions } from './session-actions.js';
 import { createHistorySearch, HistorySearchPanel } from './history-search.js';
 import { FileTree } from './file-tree.js';
+import { SourcePreview } from './source-preview.js';
+import type { SourceLocation } from '../shared/source-preview.js';
 import { Presence } from './presence.js';
 import { ResizeHandle } from './resize.js';
 import { UsageSummary } from './usage-summary.js';
+import type { ModelKeyOptions } from '../web/model-drafts.js';
 import { Welcome } from './welcome.js';
 import './theme.css';
 import './features.css';
 import './preferences.css';
 import './motion.css';
 import './workbench.css';
+import './composer-model.css';
 import './agent.css';
 import '../../static/select-menu.css';
 
@@ -58,9 +65,9 @@ import { authorize, permitted, resetTitlebar } from './titlebar-extensions.js';
 
 function Main() {
   const initialCore: Core = coreFromLocation(location.pathname, location.search);
-  const welcomeStatus = localStorage.getItem('nuvora.welcome');
+  const welcomeStatus = viewPreferences.getItem('nuvora.welcome');
   const firstRun = welcomeStatus === 'pending' || (!welcomeStatus &&
-    !localStorage.getItem('nuvora.lastProject') && !localStorage.getItem('nuvora.locale'));
+    !viewPreferences.getItem('nuvora.lastProject') && !viewPreferences.getItem('nuvora.locale'));
   const [welcomeOpen, setWelcomeOpen] = createSignal(false);
   const [core, setCore] = createSignal<Core>(initialCore);
   const [boot, setBoot] = createSignal<WorkspaceBoot>();
@@ -70,17 +77,17 @@ function Main() {
   const [hiddenView, setHiddenView] = createSignal('');
   const components = createMemo(() => resolveComponents(overview()));
   const component = (name: ComponentName) => componentStyle(components(), name);
-  const sessions = () => {
-    const rows = boot()?.sessions ?? [];
-    const id = overview()?.runtimePlugins?.session;
-    if (id && overview()?.plugins.find(plugin => plugin.manifest.id === id)?.manifest.runtime?.session?.order === 'title') return rows;
-    return [...rows].sort((a, b) => Number(b.pinned) - Number(a.pinned) || b.updated - a.updated);
-  };
+  // Store.sessions applies the selected provider after the main and pinned groups.
+  const sessions = () => boot()?.sessions ?? [];
   const titlebarScope=()=>JSON.stringify([core(),boot()?.project?.id??'']);
   const [welcomeKey, setWelcomeKey] = createSignal(initialGreeting());
   const [view, setView] = createSignal<SessionView>();
-  const [pendingModelSaves, setPendingModelSaves] = createSignal<Partial<Record<Core, Promise<WorkspaceBoot['settings']>>>>({});
-  const updatingModel = () => Boolean(pendingModelSaves()[core()]);
+  type Choice = 'model' | 'approval';
+  type PendingChoices = Partial<Record<Choice, Promise<WorkspaceBoot['settings']>>>;
+  const [pendingChoices, setPendingChoices] = createSignal<Partial<Record<Core, PendingChoices>>>({});
+  const updatingModel = () => Boolean(pendingChoices()[core()]?.model);
+  const updatingApproval = () => Boolean(pendingChoices()[core()]?.approval);
+  const [creatingSession, setCreatingSession] = createSignal(false);
   const [toolRun, setToolRun] = createSignal<string>();
   const [newMessages, setNewMessages] = createSignal<string[]>([]);
   const [openingProject, setOpeningProject] = createSignal(false);
@@ -91,7 +98,6 @@ function Main() {
   createEffect(() => { const value = notice(); if (value) setShownNotice(value); });
   const [panel, setOverlayPanel] = createSignal<SidePanel>(null);
   const [todoOpen, setTodoOpen] = createSignal(false);
-  const [todoDraft, setTodoDraft] = createSignal('');
   const todoAvailable = () => core() === 'work' && Boolean(view()) && !loading() && !error();
   let todoToggle: HTMLButtonElement | undefined;
   let todoHeading: HTMLHeadingElement | undefined;
@@ -114,8 +120,7 @@ function Main() {
   createEffect(() => { const value = panel(); if (value) setShownPanel(value); });
   const [palette, setPalette] = createSignal(false);
   const [fileQuery, setFileQuery] = createSignal('');
-  const [selectedFile, setSelectedFile] = createSignal('');
-  const [source, setSource] = createSignal('');
+  const [selectedFile, setSelectedFile] = createSignal<SourceLocation>();
   const narrow = matchMedia('(max-width: 780px)');
   const [narrowLayout, setNarrowLayout] = createSignal(narrow.matches);
   const [mobileNav, setMobileNav] = createSignal(false);
@@ -127,20 +132,18 @@ function Main() {
   const [locale, setLocaleState] = createSignal(lang());
   const [appearanceRevision, setAppearanceRevision] = createSignal(0);
   const [companionRequested, setCompanionRequested] = createSignal(false);
-  const historySearch = createHistorySearch();
-  const [sidebarOverride, setSidebarWidth] = createSignal(Number(localStorage.getItem('nuvora.sidebarWidth')) || 0);
+  const historySearch = createHistorySearch(() => view()?.session.id);
+  const [sidebarOverride, setSidebarWidth] = createSignal(Number(viewPreferences.getItem('nuvora.sidebarWidth')) || 0);
   const themeWidth = (name: string, fallback: number) => {
     appearanceRevision();
     return Number.parseFloat(getComputedStyle(document.documentElement).getPropertyValue(name)) || fallback;
   };
   const sidebarWidth = () => Math.min(360, Math.max(200, sidebarOverride() || themeWidth('--sidebar-width', 248)));
-  const [inspectorOverride, setInspectorWidth] = createSignal(Number(localStorage.getItem('nuvora.inspectorWidth')) || 0);
+  const [inspectorOverride, setInspectorWidth] = createSignal(Number(viewPreferences.getItem('nuvora.inspectorWidth')) || 0);
   const inspectorWidth = () => Math.min(720, Math.max(300, inspectorOverride() || themeWidth('--inspector-width', 380)));
   let features: ReturnType<typeof installFeatures> | undefined;
   let epoch = 0;
   let workspaceLoad: AbortController | undefined;
-  let fileRead = 0;
-  let canvas: HTMLDivElement | undefined;
   let noticeTimer: number | undefined;
   const say = (key: string) => localeText[locale()]?.[key] ?? localeText.en[key] ?? key;
   const tr = (key: string, fallback: string) => { locale(); const value = t(key); return value === key ? fallback : value; };
@@ -152,17 +155,14 @@ function Main() {
   const commandLabel = () => core() === 'daily' ? tr('dailyCommandSearch', '搜索对话、模型和操作') : say('command');
   const currentTitle = () => view() ? sessionTitle(view()!.session) : say('new');
   const turns = createConversation({
-    core, view, overview, activeProvider, blocked: () => loading() || openingProject() || updatingModel() || Boolean(toolRun()??backgroundId()),
-    reload: loadWorkspace, openModels: () => openPreferences('models-add'), missingModel: () => say('noModel'), notify,
-    scrollToEnd() {
-      requestAnimationFrame(() => canvas?.scrollTo({
-        top: canvas.scrollHeight, behavior: motionAllowed() ? 'smooth' : 'auto',
-      }));
-    },
+    core, view, overview, activeProvider, blocked: () => loading() || openingProject() || creatingSession() ||
+      updatingModel() || updatingApproval() || Boolean(toolRun()??backgroundId()),
+    refresh: (session,signal) => loadWorkspace(session,core(),true,undefined,signal),
+    openModels: () => openPreferences('models-add'), missingModel: () => say('noModel'), notify,
   });
   const {
-    importing, mode, files: contextFiles, streamUsage, skillIds: selectedSkills, pluginIds: selectedPlugins,
-    toggleContext,
+    importing, mode, files: contextFiles, streamUsage, skillIds: selectedSkills,
+    toggleContext, todoDraft, setTodoDraft,
   } = turns;
   const busy = () => turns.busy() || Boolean(toolRun());
   const pluginScreen = createMemo(() => {
@@ -171,7 +171,8 @@ function Main() {
     const { main, pages } = screens();
     const page = pages.find(item => item.key === pageKey());
     if (page && !busy()) return page;
-    if (turns.failure() || conversation.pluginCalls.some(call => call.status === 'pending') ||
+    if (turns.failure() || conversation.taskRuns.some(run => run.status === 'review') ||
+        conversation.pluginCalls.some(call => call.status === 'pending') ||
         conversation.plans.some(plan => plan.status === 'pending') || conversation.edits.some(edit => edit.status === 'pending')) return;
     return main?.key === hiddenView() ? undefined : main;
   });
@@ -196,13 +197,13 @@ function Main() {
     await turns.send();
   }
 
-  function toggleSelection(kind: 'skill' | 'plugin', id: string) {
-    try { (kind === 'skill' ? turns.toggleSkill : turns.togglePlugin)(id); }
+  function toggleSkill(id: string) {
+    try { turns.toggleSkill(id); }
     catch (reason) { notify(reason instanceof Error ? reason.message : tr('error', '操作失败')); }
   }
-  const navigationBlocked = () => busy() || importing() || openingProject();
+  const navigationBlocked = () => busy() || importing() || openingProject() || creatingSession();
   createEffect(() => {
-    if (!companionRequested() || !boot() || loading() || navigationBlocked()) return;
+    if (!companionRequested() || !boot() || loading()) return;
     setCompanionRequested(false);
     runFeature('companion-chat');
   });
@@ -217,6 +218,9 @@ function Main() {
   }
   function showSession(next: SessionView) {
     const previous = view();
+    if (previous?.session.id === next.session.id && previous.messages.length > next.messages.length) {
+      historySearch.clearResults();
+    }
     if (next.messages.length || (previous && previous.session.id !== next.session.id)) setWelcomeKey('');
     const added = previous?.session.id === next.session.id
       ? next.messages.slice(-2).filter(message => !previous.messages.some(item => item.id === message.id))
@@ -228,19 +232,21 @@ function Main() {
   function selectWorkspaceProject(id: string) {
     if (id === projectId) return;
     if (boot()) setWelcomeKey('');
+    if (view()) turns.switchDraft();
     setProject(id);
     batch(() => {
       historySearch.reset();
+      setFileQuery('');
       setOverview(undefined);
       setView(undefined);
-      setTodoDraft('');
       setTodoOpen(false);
       setPanel(null);
     });
     applyAppearanceProfile();
   }
 
-  async function loadWorkspace(sessionId = '', selectedCore = core()) {
+  async function loadWorkspace(sessionId = '', selectedCore = core(), preserveConversation = false,
+    historyTarget?: Pick<HistoryMatch,'session'|'message'>, replySignal?: AbortSignal) {
     const ticket = ++epoch;
     workspaceLoad?.abort();
     features?.cancelHistory();
@@ -248,34 +254,52 @@ function Main() {
     workspaceLoad = controller;
     const { signal } = controller;
     const current = () => ticket === epoch && !signal.aborted;
-    const preservedDraft = !view() && selectedCore === core() ? turns.draft() : '';
     const lastProjectKey = 'nuvora.lastProject.' + selectedCore;
-    const rememberedSession = (project: string) => localStorage.getItem('nuvora.session.' + project) || '';
-    setLoading(true);
+    const rememberedSession = (project: string) => tabPosition('nuvora.session.' + project)
+      || viewPreferences.getItem('nuvora.session.' + project) || '';
+    // The reply is already on screen. Do not replace the entire workbench
+    // (and the focused composer) with a loading screen to commit it.
+    const inPlace = preserveConversation && sessionId === view()?.session.id && selectedCore === core();
+    if (!inPlace) setLoading(true);
     setError('');
     try {
-      const pendingSave = pendingModelSaves()[selectedCore];
-      if (pendingSave) {
-        await pendingSave.catch(() => {});
+      const pending = pendingChoices()[selectedCore];
+      if (pending?.model || pending?.approval) {
+        await Promise.allSettled([pending.model, pending.approval]);
         if (!current()) return;
       }
-      const previousProject = projectId || localStorage.getItem(lastProjectKey) || '';
+      const tabProject=tabPosition(lastProjectKey);
+      const previousProject = projectId || tabProject || viewPreferences.getItem(lastProjectKey) || '';
       const preferred = sessionId || rememberedSession(previousProject);
-      const route = preferred ? 'workspace?session=' + encodeURIComponent(preferred) : 'workspace';
+      const pet = petSource();
+      const query = new URLSearchParams();
+      if (preferred) query.set('session', preferred);
+      if (!projectId && selectedCore==='work' && tabProject) query.set('resumeProject',tabProject);
+      if (pet) query.set('pet', pet);
+      const route = query.size ? 'workspace?' + query : 'workspace';
+      const snapshotSignal = replySignal ? AbortSignal.any([signal,replySignal]) : signal;
       const { boot: workspace, view: firstView, overview: projectOverview } =
-        await api<WorkspaceSnapshot>(route, undefined, selectedCore, signal);
+        await api<WorkspaceSnapshot>(route, undefined, selectedCore, snapshotSignal);
       if (!current()) return;
       const project = workspace.project?.id ?? '';
       const remembered = sessionId || rememberedSession(project);
       // Older installations only record a session under its project ID.
       const conversation = project && remembered && firstView?.session.id !== remembered &&
         workspace.sessions.some(item => item.id === remembered)
-        ? await api<SessionView>('session?id=' + encodeURIComponent(remembered), undefined, selectedCore, signal, project)
+        ? await api<SessionView>('session?id=' + encodeURIComponent(remembered), undefined, selectedCore, snapshotSignal, project)
         : firstView;
       if (!current()) return;
+      // Normal startup may fall back to the first session. A link to a
+      // specific history result must not open an unrelated conversation.
+      if (historyTarget && (conversation?.session.id !== historyTarget.session ||
+          (historyTarget.message && !conversation.messages.some(item=>item.id===historyTarget.message)))) {
+        notify(t('historyMissing'));
+        return;
+      }
       const profile = selectedAppearance(projectOverview);
       const pluginMedia = profile?.customization ? await readPluginMedia({core:selectedCore, project, id:profile.id}) : undefined;
       if (!current()) return;
+      replySignal?.throwIfAborted();
       shortcutPreferences.initialize(workspace.desktopShortcuts);
       batch(() => {
         selectWorkspaceProject(project);
@@ -283,32 +307,31 @@ function Main() {
         setOverview(projectOverview);
         if (!conversation || !projectOverview) {
           setView(undefined);
-          setTodoDraft('');
           setPanel(null);
-          turns.restoreDraft();
-          if (preservedDraft) turns.editDraft(preservedDraft);
-          setSelectedFile('');
-          setSource('');
+          if (workspace.core === 'work' && !workspace.project) turns.openFolderDraft();
+          else turns.switchDraft();
+          setSelectedFile(undefined);
           return;
         }
         const session = conversation.session.id;
         const sessionChanged = view()?.session.id !== session;
+        if (sessionChanged) turns.switchDraft(session);
         showSession(conversation);
         if (sessionChanged) {
           setPageKey('');
           setHiddenView('');
-          setTodoDraft('');
-          setSelectedFile('');
-          setSource('');
-          turns.restoreDraft(session);
-          if (preservedDraft) turns.editDraft(preservedDraft);
+          setSelectedFile(undefined);
         }
-        localStorage.setItem('nuvora.session.' + project, session);
-        localStorage.setItem(lastProjectKey, project);
-        localStorage.setItem('nuvora.lastProject', project);
+        rememberPosition('nuvora.session.' + project, session);
+        rememberPosition(lastProjectKey, project);
+        viewPreferences.setItem('nuvora.lastProject', project);
         turns.reconcile(projectOverview);
       });
-      const appearance = withPetSource(profile?.customization, projectOverview, selectedCore, project);
+      const appearance = withPetSource(profile?.customization, workspace.pets);
+      if(historyTarget){
+        setPanel(null);
+        showBuiltinConversation();
+      }
       applyAppearanceProfile(profile?.theme, appearance, pluginMedia, resolveComponents(projectOverview));
       setAppearanceRevision(value => value + 1);
       void syncDesktopCompanion().catch(() => {});
@@ -324,9 +347,18 @@ function Main() {
       if (project) requestAnimationFrame(() => {
         if (!current()) return;
         paintBg();
-        if (canvas) canvas.scrollTop = canvas.scrollHeight;
+        if(historyTarget?.message){
+          const message = document.getElementById('message-' + historyTarget.message);
+          message?.scrollIntoView({ behavior: motionAllowed() ? 'smooth' : 'auto', block: 'center' });
+          message?.focus({ preventScroll: true });
+        }
       });
     } catch (reason) {
+      if (current() && historyTarget) {
+        notify(reason instanceof Error ? reason.message : say('failed'));
+        return;
+      }
+      if (current() && inPlace) throw reason;
       if (current()) setError(reason instanceof Error ? reason.message : say('failed'));
     } finally {
       if (current()) setLoading(false);
@@ -334,42 +366,49 @@ function Main() {
   }
 
   async function selectSession(id: string) {
-    if (!id || id === view()?.session.id || navigationBlocked()) return;
+    if (!id || (id === view()?.session.id && !loading() && !error()) || navigationBlocked()) return;
     await loadWorkspace(id);
     setMobileNav(false);
   }
 
-  async function forkSession(message:string){
-    const session=view()?.session;
-    if (!session || navigationBlocked()) return;
-    const current=foregroundSession();
+  async function createSession(message?: string) {
+    const session = view()?.session;
+    if (!session || navigationBlocked() || loading()) return;
+    const current = foregroundSession();
+    setCreatingSession(true);
     try {
-      const title=(t('forkTitle')+' · '+sessionTitle(session)).slice(0,120);
-      const created=await api<{id:string}>('session/fork',{session:session.id,message,title});
-      if (current()) await loadWorkspace(created.id);
-    } catch(e) {if(current())notify((e as Error).message);}
+      const created = message
+        ? await api<{ id: string }>('session/fork', {
+          session: session.id, message, title: clipText(t('forkTitle') + ' · ' + sessionTitle(session),120),
+        })
+        : await api<{ id: string }>('session/new', { title: '' });
+      if (!current()) return;
+      await loadWorkspace(created.id);
+      if (view()?.session.id === created.id) setPanel(null);
+    } catch (reason) {
+      if (current()) notify(reason instanceof Error ? reason.message : say('failed'));
+    } finally {
+      setCreatingSession(false);
+    }
   }
 
   async function newSession() {
     if (navigationBlocked()) return;
     if (!boot()?.project) { await chooseProject(); return; }
-    const current = foregroundSession();
-    try {
-      const created = await api<{ id: string }>('session/new', { title: '' });
-      if (!current()) return;
-      await loadWorkspace(created.id);
-      if (view()?.session.id === created.id) setPanel(null);
-    } catch (reason) { if (current()) notify(reason instanceof Error ? reason.message : say('failed')); }
+    await createSession();
   }
 
   async function changeProject(event: Event) {
-    const root = (event.currentTarget as HTMLSelectElement).value;
-    if (!root || root === boot()?.project?.root) return;
+    const select = event.currentTarget as HTMLSelectElement;
+    const root = select.value;
+    // Keep the picker in sync with the active folder until opening succeeds.
+    select.value = boot()?.project?.root || '';
+    if (!root || root === select.value) return;
     await openProject(root);
   }
 
   async function openProject(root?: string, pick = false) {
-    if (core() !== 'work' || openingProject() || busy() || importing()) return;
+    if (core() !== 'work' || navigationBlocked()) return;
     setOpeningProject(true);
     try {
       const result = await api<{ project: Project | null }>('project', pick ? { pick: true } : { root }, 'work');
@@ -389,7 +428,7 @@ function Main() {
   }
 
   async function changeCore(next: Core) {
-    if (core() === next || busy() || importing() || openingProject()) return;
+    if (core() === next || navigationBlocked()) return;
     const url = new URL(location.href);
     url.pathname = next === 'daily' ? '/daily' : '/work';
     url.searchParams.delete('core');
@@ -407,80 +446,69 @@ function Main() {
       setPanel(null);
       setPalette(false);
       setNotice('');
-      turns.resetCore();
-      setSelectedFile('');
-      setSource('');
+      turns.switchDraft();
+      setSelectedFile(undefined);
       setFileQuery('');
       historySearch.reset();
     });
     await loadWorkspace('', next);
   }
 
-  async function saveModel(active: string, provider?: Provider) {
-    if (!active || loading() || updatingModel()) return false;
-    if (!provider && active === boot()?.settings.active) return true;
+  async function saveChoice(kind: Choice, patch: ({active: string; provider?: Provider} & ModelKeyOptions) | {approval: ApprovalMode}) {
     const target = core();
-    const save = api<WorkspaceBoot['settings']>('settings', { active, provider }, target);
-    setPendingModelSaves(saves => ({ ...saves, [target]: save }));
+    if (loading() || pendingChoices()[target]?.[kind]) return false;
+    const track = (save?: Promise<WorkspaceBoot['settings']>) => setPendingChoices(all => ({
+      ...all, [target]: { ...all[target], [kind]: save },
+    }));
+    const save = api<WorkspaceBoot['settings']>('settings', patch, target);
+    track(save);
     try {
       const settings = await save;
-      setBoot(boot => boot?.core === target ? { ...boot, settings } : boot);
+      // The server returns the whole snapshot. Independent saves can finish
+      // out of order, so only apply the fields this choice actually changed.
+      const fields = kind === 'model' ? {active: settings.active, providers: settings.providers}
+        : {approval: settings.approval};
+      setBoot(previous => previous?.core === target
+        ? { ...previous, settings: { ...previous.settings, ...fields } } : previous);
       return core() === target;
     } catch (reason) {
       if (core() === target) notify(reason instanceof Error ? reason.message : say('failed'));
       return false;
     } finally {
-      setPendingModelSaves(saves => ({ ...saves, [target]: undefined }));
+      track();
     }
+  }
+
+  async function saveModel(active: string, provider?: Provider, keys?: ModelKeyOptions) {
+    if (!active || loading() || updatingModel()) return false;
+    if (!provider && active === boot()?.settings.active) return true;
+    return saveChoice('model', {active, provider, ...keys});
   }
   const changeModel = (active: string) => saveModel(active);
 
   async function saveApproval(approval: ApprovalMode) {
-    const target = core();
     if (approval === boot()?.settings.approval) return true;
-    try {
-      const settings = await api<WorkspaceBoot['settings']>('settings', { approval }, target);
-      setBoot(boot => boot?.core === target ? { ...boot, settings } : boot);
-      return true;
-    } catch (reason) {
-      if (core() === target) notify(reason instanceof Error ? reason.message : say('failed'));
-      return false;
-    }
+    return saveChoice('approval', {approval});
   }
 
-  async function loadFile(path: string) {
-    const ticket = ++fileRead, project = projectId;
-    const current = () => ticket === fileRead && project === projectId && selectedFile() === path;
-    setSelectedFile(path);
-    setSource('');
+  function openSource(location:SourceLocation) {
+    if(core()!=='work'||!projectId||loading())return;
+    setSelectedFile({...location});
     setPanel('files');
-    try {
-      const data = await api<{ text: string }>('file?path=' + encodeURIComponent(path));
-      if (current()) setSource(data.text);
-    } catch (reason) {
-      if (current()) setSource(reason instanceof Error ? reason.message : 'Unable to read this file.');
-    }
   }
 
-  async function openHistoryMatch(match: HistoryMatch) {
+  async function openHistoryMatch(match: Pick<HistoryMatch,'session'|'message'>) {
     if (navigationBlocked()) return;
-    setPanel(null);
-    await loadWorkspace(match.session);
-    showBuiltinConversation();
-    if (match.message && view()?.session.id === match.session) requestAnimationFrame(() => {
-      const message = document.getElementById('message-' + match.message);
-      message?.scrollIntoView({ behavior: motionAllowed() ? 'smooth' : 'auto', block: 'center' });
-      message?.focus({ preventScroll: true });
-    });
+    await loadWorkspace(match.session,core(),false,match);
   }
 
   async function decidePlan(id: string, accept: boolean) {
-    if (!view()) return;
+    if (!view() || loading() || busy()) return;
     const session = view()!.session.id;
     const current = foregroundSession();
     try {
       await api('plan', { session, id, accept });
-      if (current()) await loadWorkspace(session);
+      if (current() && !loading()) await loadWorkspace(session, core(), true);
     } catch (reason) { if (current()) notify(reason instanceof Error ? reason.message : 'Unable to review plan.'); }
   }
 
@@ -506,31 +534,48 @@ function Main() {
 
   async function decidePluginCall(call: PluginCall, action: 'approve' | 'reject' | 'once' | 'session' | 'always' | 'deny' | 'background', resume=false) {
     const session = view()?.session.id;
-    if (!session || busy()) return;
+    if (!session || busy() || loading()) return;
     setToolRun(call.id);
     const current=foregroundSession();
     try {
       await api('plugin/call', { session, id:call.id, ...(action==='background'?{action:'once',background:true}:{action}) });
-      if (current()) await loadWorkspace(session);
+      if (current() && !loading()) await loadWorkspace(session, core(), true);
     }
     catch (reason) { notify(reason instanceof Error ? reason.message : 'Unable to review tool request.'); return; }
     finally { setToolRun(undefined); }
-    if (resume && view()?.session.id===session) await turns.send(call.message);
+    if (resume && current() && !loading()) await turns.send(call.message);
   }
 
-  const backgroundId = () => view()?.jobs?.find(job=>job.finished===null)?.id;
+  const backgroundId = createMemo(() => view()?.jobs?.find(job=>job.finished===null)?.id);
+  const currentSessionId = createMemo(() => view()?.session.id);
   createEffect(()=>{
-    const id=backgroundId(),session=view()?.session.id;
-    if (!id || !session) return;
-    let active=true;
-    onCleanup(()=>{active=false;});
-    void (async()=>{
-      while (active) {
-        const jobs=await api<NonNullable<SessionView['jobs']>>('command/jobs',{session,wait:id});
-        if (!jobs.some(job=>job.id===id && job.finished===null)) break;
+    const id=backgroundId(),session=currentSessionId(),target=core();
+    if (!id || !session || loading()) return;
+    const controller=new AbortController();
+    let timer:number|undefined, failures=0;
+    onCleanup(()=>{
+      controller.abort();
+      window.clearTimeout(timer);
+    });
+    // The command runs independently of the status connection. Reconnect
+    // only to the read-only wait endpoint, never to the command itself.
+    const check = async () => {
+      try {
+        const signal=AbortSignal.any([controller.signal,AbortSignal.timeout(15000)]);
+        const jobs=await api<NonNullable<SessionView['jobs']>>('command/jobs',{session,wait:id},target,signal);
+        if (controller.signal.aborted) return;
+        if (!jobs.some(job=>job.id===id && job.finished===null)) {
+          await loadWorkspace(session,target,true);
+        }
+        failures=0;
+      } catch {
+        if (controller.signal.aborted) return;
+        if (!failures) notify(t('jobReconnecting'));
+        failures=Math.min(failures+1,5);
       }
-      if (active) await loadWorkspace(session);
-    })().catch(reason=>{if(active)notify(reason.message);});
+      if (!controller.signal.aborted) timer=window.setTimeout(check,250 * 2 ** failures);
+    };
+    void check();
   });
 
   async function stopPluginCall(id: string) {
@@ -562,7 +607,7 @@ function Main() {
   }
 
   async function finishWelcome(space?: Core, configureModel?: boolean) {
-    localStorage.setItem('nuvora.welcome', 'done');
+    viewPreferences.setItem('nuvora.welcome', 'done');
     setWelcomeOpen(false);
     if (space) await changeCore(space);
     if (configureModel) openPreferences('models');
@@ -619,7 +664,7 @@ function Main() {
 
   function openHistorySearch() {
     if (!view()) return;
-    historySearch.reset();
+    historySearch.editQuery('');
     setPanel('history');
     setMobileNav(false);
     requestAnimationFrame(() => {
@@ -641,7 +686,7 @@ function Main() {
   const shortcutHandlers = {
     openPalette: { enabled: () => !palette(), run: openPalette },
     sendMessage: {
-      enabled: () => Boolean(view()) && !palette() && !busy() && !importing() && !updatingModel(),
+      enabled: () => Boolean(view()) && !palette() && !turns.sendBlocked(),
       run: () => { void sendPrompt(); },
     },
     closeDialog: {
@@ -676,61 +721,89 @@ function Main() {
     await changeModel(id);
   }
 
-  function shortcutCommand(id: ShortcutId, kind: string, label: string) {
-    return { kind, label, shortcut: hint(id), action: () => {
-      setPalette(false);
-      if (shortcutHandlers[id].enabled()) shortcutHandlers[id].run();
-    } };
+  function quickActions(): CommandItem[] {
+    if (!boot()) return [];
+    const work = core() === 'work', ready = Boolean(view()), idle = !navigationBlocked() && !loading();
+    const actions: CommandItem[] = [];
+    const add = (slug:string, label:string, icon:CommandItem['icon'], run:()=>void, keywords='', shortcut?:ShortcutId) => {
+      actions.push({kind:tr('commandActions','快捷操作'), slug, label, icon, keywords,
+        shortcut:shortcut ? hint(shortcut) : undefined,
+        action:() => { setPalette(false); setMobileNav(false); run(); }});
+    };
+    const shortcut = (id:ShortcutId, slug:string, label:string, icon:CommandItem['icon'], keywords='') => {
+      const handler = shortcutHandlers[id];
+      if (handler.enabled()) add(slug,label,icon,() => { if (handler.enabled()) handler.run(); },keywords,id);
+    };
+    if (work && !ready && idle) add('project',say('pickProject'),FolderOpen,() => void chooseProject());
+    if (idle) shortcut('newSession','new',say('new'),MessageSquarePlus);
+    if (ready) {
+      shortcut('searchHistory','history',tr('historySearch','搜索会话'),Search,'search');
+      if (work && !pluginWorkspace()) {
+        add('agent',tr('agentPanel','任务控制'),Gauge,() => document.getElementById('open-agent-controls')?.click(),
+          [t('runPause'),t('runGuide'),t('hookEvents'),'hooks'].join(' '));
+        add('todo',tr('tasks','任务清单'),ListTodo,() => showTodo(true),'tasks');
+        add('files',say('source'),FolderOpen,() => openTool('files'),'files');
+        if (idle && !backgroundId()) add('git',tr('gitTitle','Git 与工作树'),GitBranch,
+          () => document.getElementById('open-project-git')?.click(),'worktree branch');
+        if (view()?.edits.length || editNeedsAttention()) add('review',editPanelTitle(),ShieldCheck,openReview,'diff');
+        if (idle) add('project',say('pickProject'),FolderOpen,() => void chooseProject());
+      }
+      if (!pluginWorkspace()) shortcut('focusComposer','',tr('shortcutFocusComposer','聚焦消息输入框'),TextCursorInput,'focus');
+    }
+    if (!turns.busy()) {
+      add('models',tr('models','模型服务'),Bot,() => openPreferences('models'),'model '+t('modelSettings'));
+      if (ready) {
+        add('context',tr('contextBudget','上下文预算'),BarChart3,() => runFeature('context-budget'));
+        add('usage',tr('reportUsage','用量明细'),BarChart3,() => runFeature('usage-report'),'tokens');
+        add('schedule',tr('scheduledMessages','定时消息'),Clock,() => runFeature('scheduled-messages'));
+        add('reminders',tr('reminders','定时提醒'),Bell,() => runFeature('reminders'));
+        if (idle) {
+          add('rename',tr('sessionRename','重命名会话'),Pencil,() => runFeature('session-rename'));
+          add('backup',tr('sessionArchive','本地会话备份'),Archive,() => runFeature('session-local-archive'),
+            'export markdown json '+t('sessionExportMarkdown'));
+        }
+      }
+      add('skills',tr('skills','技能'),BookOpen,() => openExtension('skills'));
+      add('plugins',tr('plugins','插件'),Puzzle,() => openExtension('plugins'));
+      shortcut('openPreferences','settings',tr('shortcutOpenPreferences','打开设置'),Settings2,tr('settings','设置'));
+      add('appearance',tr('personalization','个性化'),Palette,() => openPreferences('personalization'),
+        [t('replyPhrases'),t('component.generation'),t('startupGreeting'),t('updateCheck')].join(' '));
+      add('shortcuts',tr('shortcuts','快捷键'),Keyboard,() => openPreferences('shortcuts'));
+      add('permissions',tr('permissions','权限与沙箱'),ShieldCheck,() => openPreferences('permissions'));
+      if (ready) add('runtime',tr('runtime','功能组件'),Boxes,() => openPreferences('runtime'));
+    }
+    shortcut('switchCore','switch',tr('shortcutSwitchCore','切换日常与工作'),ArrowLeftRight);
+    return actions;
   }
 
-  const commands = (search: string) => {
-    const settingsKind = tr('settings', '设置');
-    const preferenceCommands = [
-      shortcutCommand('openPreferences', settingsKind, settingsKind),
-      { kind: settingsKind, label: tr('shortcuts', '快捷键'), action: () => {
-        setPalette(false);
-        openPreferences('shortcuts');
-      } },
-      { kind: settingsKind, label: tr('permissions', '权限与沙箱'), action: () => {
-        setPalette(false);
-        openPreferences('permissions');
-      } },
+  function commands(): CommandItem[] {
+    const actions = quickActions();
+    if (navigationBlocked() || loading()) return actions;
+    const project = boot()?.project;
+    return [
+      ...actions,
+      ...screens().pages.map(page => ({
+        kind:tr('plugins','插件'), label:page.view.title, icon:Puzzle, keywords:page.plugin,
+        action:() => openPluginPage(page.key),
+      })),
+      ...(core() === 'work' ? boot()?.projects ?? [] : []).map(item => ({
+        kind:say('project'), label:item.name, icon:FolderOpen, current:item.id === project?.id,
+        keywords:item.root, action:() => void changeProjectValue(item),
+      })),
+      ...sessions().map(session => ({
+        kind:say('sessions'), label:sessionTitle(session), icon:MessagesSquare, current:session.id === view()?.session.id,
+        action:() => { setPalette(false); void selectSession(session.id); },
+      })),
+      ...(project && !updatingModel() ? savedModels() : []).map(provider => ({
+        kind:tr('model','模型'), label:[provider.model,provider.planLabel || provider.name].filter(Boolean).join(' · '),
+        keywords:provider.name, icon:Bot, current:provider.id === activeProvider()?.id,
+        action:() => void selectProviderValue(provider.id),
+      })),
     ];
-    if (!boot()?.project) {
-      const choices = [
-        { kind: say('project'), label: say('pickProject'), action: () => { setPalette(false); void chooseProject(); } },
-        ...((boot()?.projects || []).map(project => ({ kind: say('project'), label: project.name, action: () => { void changeProjectValue(project); } }))),
-        ...(boot() ? [
-          ...preferenceCommands,
-          shortcutCommand('switchCore', say('workspace'), tr('shortcutSwitchCore', '切换日常与工作')),
-          ...['models', 'skills', 'plugins'].map(section => ({
-            kind: settingsKind, label: tr(section, section), action: () => { setPalette(false); openPreferences(section); },
-          })),
-        ] : []),
-      ];
-      return search ? choices.filter(row => row.label.toLowerCase().includes(search)) : choices;
-    }
-    const rows = [
-      ...screens().pages.map(page => ({ kind: page.plugin, label: page.view.title, action: () => openPluginPage(page.key) })),
-      ...((core() === 'work' ? boot()?.projects || [] : []).map(project => ({ kind: say('project'), label: project.name, action: () => { void changeProjectValue(project); } }))),
-      ...((boot()?.sessions || []).map(session => ({ kind: say('sessions'), label: session.title || say('new'), action: () => { void selectSession(session.id); setPalette(false); } }))),
-      ...savedModels().map(provider => ({ kind: say('model'), label: provider.model, action: () => { void selectProviderValue(provider.id); } })),
-      ...(core() === 'work' ? [
-      { kind: say('files'), label: say('source'), action: () => { setPanel('files'); setPalette(false); } },
-      { kind: tr('tasks', '任务清单'), label: 'TODO', action: () => { setPalette(false); showTodo(true); } },
-      ] : []),
-      { kind: tr('skills', 'Skills'), label: tr('skills', 'Skills'), action: () => { setPanel('skills'); setPalette(false); } },
-      { kind: tr('settings', '设置'), label: tr('plugins', '插件'), action: () => { setPanel('plugins'); setPalette(false); } },
-      shortcutCommand('searchHistory', say('sessions'), tr('historySearch', '搜索历史')),
-      ...preferenceCommands,
-      shortcutCommand('newSession', say('sessions'), say('new')),
-      shortcutCommand('focusComposer', say('chat'), tr('shortcutFocusComposer', '聚焦消息输入框')),
-      shortcutCommand('switchCore', say('workspace'), tr('shortcutSwitchCore', '切换日常与工作')),
-    ];
-    return search ? rows.filter(row => (row.kind + ' ' + row.label).toLowerCase().includes(search)) : rows.slice(0, 6);
-  };
+  }
 
   onMount(() => {
+    onCleanup(viewPreferences.onTemporary(()=>notify(t('preferencesInMemory'))));
     setLang(lang());
     narrow.addEventListener('change', syncNavigationLayout);
     onCleanup(() => narrow.removeEventListener('change', syncNavigationLayout));
@@ -743,11 +816,22 @@ function Main() {
     onCleanup(connectPet());
     const stopPetChat = window.nuvoraWindow?.observeCompanionChat?.(() => setCompanionRequested(true));
     const stopPetVisibility = window.nuvoraWindow?.observeDesktopPet?.(updateDesktopPetVisibility);
+    void readDesktopPetVisibility();
+    const onPetPreference = (event: StorageEvent) => {
+      if (event.key === 'nuvora.petSource' && !navigationBlocked() && boot())
+        void loadWorkspace(view()?.session.id, core(), true).catch(() => {});
+      else if (event.key && ['nuvora.pet', 'nuvora.petFollow', 'nuvora.petFrequency'].includes(event.key)) {
+        setAppearanceRevision(value => value + 1);
+        syncPet();
+      }
+    };
+    window.addEventListener('storage',onPetPreference);
     const reducedMotion = matchMedia('(prefers-reduced-motion: reduce)');
     reducedMotion.addEventListener('change', syncPet);
     onCleanup(() => {
       stopPetChat?.();
       stopPetVisibility?.();
+      window.removeEventListener('storage', onPetPreference);
       reducedMotion.removeEventListener('change', syncPet);
     });
     const appearanceReady = restoreAppearance().then(() => {
@@ -756,28 +840,47 @@ function Main() {
       syncPet();
     }).catch(() => {});
     features = installFeatures({
-      boot, overview, view, revision: () => epoch, loading, conversation: turns,
-      acceptHistory({ sessions, usage, coreUsage, syncRevision, editRecovery }, next) {
+      boot, overview, view, revision: () => epoch, loading, conversation: turns, openHistoryMatch, openHistorySearch,
+      acceptHistory({ sessions, usage, coreUsage, syncRevision, historyRevision, editRecovery }, next) {
         batch(() => {
-          setBoot(current => current && { ...current, sessions, usage, coreUsage, syncRevision, editRecovery });
+          setBoot(current => current && { ...current, sessions, usage, coreUsage, syncRevision, historyRevision, editRecovery });
           showSession(next);
           const currentOverview = overview();
           if (currentOverview) turns.reconcile(currentOverview);
         });
       },
-      taskAdded(session, text) {
-        if (view()?.session.id === session) setTodoDraft(draft => draft === text ? '' : draft);
-      },
-      async reload(id = '', reset = false, project) {
+      async reload(id = '', project) {
         if (project && project !== projectId) {
           selectWorkspaceProject(project);
           setMobileNav(false);
         }
-        if (reset) turns.restoreDraft();
         await loadWorkspace(id);
       },
       async send() { setPanel(null); await sendPrompt(); },
-      showDaily: () => changeCore('daily'),
+      focusTaskReview(id) {
+        setPageKey('');
+        setTodoOpen(false);
+        requestAnimationFrame(() => {
+          const target = document.getElementById('task-run-' + id);
+          target?.focus({preventScroll:true});
+          target?.scrollIntoView({block:'center'});
+        });
+      },
+      async focusChat() {
+        if (activeDialog()) return;
+        setMobileNav(false);
+        setPanel(null);
+        setTodoOpen(false);
+        const main = boot()?.sessions.find(session => session.main);
+        if (main && main.id !== view()?.session.id) {
+          if (navigationBlocked()) { notify(t('processing')); return; }
+          await selectSession(main.id);
+          if (main.id !== view()?.session.id || activeDialog()) return;
+        }
+        if (pluginWorkspace()) showBuiltinConversation();
+        else setPageKey('');
+        focusComposer();
+      },
       appearanceChanged() {
         setColorTheme(pref('theme'));
         setLocaleState(lang());
@@ -805,7 +908,7 @@ function Main() {
         setCompanionRequested(true);
       } else {
         if (firstRun && boot()) {
-          localStorage.setItem('nuvora.welcome', 'pending');
+          viewPreferences.setItem('nuvora.welcome', 'pending');
           setWelcomeOpen(true);
         }
       }
@@ -935,7 +1038,7 @@ function Main() {
                 aria-current={view()?.session.id === session.id ? 'page' : undefined} title={sessionTitle(session)} onClick={() => void selectSession(session.id)}>
                 <Show when={session.pinned}><Pin size={13} aria-hidden="true" /></Show><span class="session-label">{sessionTitle(session)}</span>
               </button>
-              <SessionActions session={session} title={sessionTitle(session)} disabled={navigationBlocked() || loading()}
+              <SessionActions session={session} title={sessionTitle(session)} disabled={navigationBlocked() || loading() || turns.deleting(session.id)}
                 label={key => tr(key, key)} choose={action => void runSessionAction(session, action)} />
             </div>
           }</For>
@@ -957,10 +1060,10 @@ function Main() {
                   <span class="project-crumb" title={boot()?.project?.root}><FolderOpen size={15} aria-hidden="true" /><span>{boot()?.project?.name}</span></span>
                   <ChevronRight class="breadcrumb-sep" size={13} aria-hidden="true" />
                 </Show>
-                <h1 title={currentTitle()}>{currentTitle()}</h1>
+                <h1 title={currentTitle()}>{turns.deleting()?tr('sessionDeleting','正在删除会话…'):currentTitle()}</h1>
               </div>
               <ComponentWidget name="conversation-header" label={currentTitle()} />
-              <div class="conversation-actions">
+              <div class="conversation-actions" inert={turns.deleting()}>
                 <Show when={core()==='work' && view()?.session.id} keyed>{session=>
                   <GitPanel session={session} root={boot()!.project!.root} busy={busy()||Boolean(backgroundId())}
                     readOnly={view()?.control?.readOnly===true} open={root=>void openProject(root)}
@@ -981,16 +1084,16 @@ function Main() {
               </div>
             </header>
           </Show>
-          <div class="work-area">
+          <div class="work-area" inert={turns.deleting()} aria-busy={turns.deleting()}>
             <section class="conversation-column">
               <Show when={pluginScreen()} keyed fallback={<ConversationMessages view={view()} locale={locale()} approval={boot()?.settings.approval}
                 emptyTitle={welcomeKey() ? tr(welcomeKey(), say('promptDaily')) : say('promptDaily')}
-                newMessages={newMessages()} busy={turns.busy()} stream={turns.stream()}
-                scrollRef={element => { canvas = element; }}
+                newMessages={newMessages()} busy={turns.busy()} live={turns.live} draft={turns.draft()}
                 failure={turns.failure()} canRetry={turns.canRetry()}
                 retry={() => turns.retry()} dismissFailure={turns.dismissFailure}
+                importing={turns.importing()} recoverAttachments={turns.recoverAttachments} recoverSkills={turns.recoverSkills}
                 openModels={() => openPreferences('models')}
-                openReview={openReview} fork={forkSession} selectSession={selectSession} decidePlan={decidePlan} decidePluginCall={decidePluginCall}
+                openReview={openReview} openSource={openSource} fork={createSession} selectSession={selectSession} decidePlan={decidePlan} decidePluginCall={decidePluginCall}
                 resume={id=>void turns.send(id)} addReadTarget={turns.addReadTarget} readTargets={turns.editSources()}
                 activeTool={toolRun()??backgroundId()} stopPluginCall={stopPluginCall}
                 notify={notify} say={say} tr={tr} />}>{screen =>
@@ -998,15 +1101,21 @@ function Main() {
                   dark={colorTheme() === 'dark'} stream={turns.stream()} busy={busy()} stop={turns.stop}
                   close={() => screen.main ? showBuiltinConversation() : setPageKey('')}
                   insert={text => {
-                    turns.editDraft([turns.draft(), text].filter(Boolean).join('\n'));
+                    const combined = [turns.draft(), text].filter(Boolean).join('\n');
+                    if (combined.length > promptTextLimit) {
+                      notify(t('limit') + ' · ' + promptTextLimit);
+                      return false;
+                    }
+                    turns.editDraft(combined);
                     if (pluginWorkspace() || screens().main?.view.surface === 'workspace') showBuiltinConversation();
                     else setPageKey('');
                     focusComposer();
+                    return true;
                   }} />
               }</Show>
               <Show when={!pluginWorkspace() && boot() && (boot()!.project || core() === 'work')}>
-                <Composer selectSession={selectSession} updateControl={(id,control)=>setView(state=>state?.session.id===id?{...state,control}:state)} conversation={turns} core={core()} boot={boot()} overview={overview()} active={activeProvider()} models={savedModels()} updatingModel={updatingModel()}
-                  appearanceRevision={appearanceRevision()} addModel={() => openPreferences('models-add')}
+                <Composer commands={quickActions} openPalette={openPalette} selectSession={selectSession} updateControl={(id,control)=>setView(state=>state?.session.id===id?{...state,control}:state)} conversation={turns} core={core()} boot={boot()} openPlugins={() => setPanel('plugins')} active={activeProvider()} updatingModel={updatingModel()}
+                  updatingApproval={updatingApproval()} appearanceRevision={appearanceRevision()} addModel={() => openPreferences('models-add')}
                   needProject={core() === 'work' && !boot()?.project}
                   openProject={() => void chooseProject()}
                   inspectFiles={() => setPanel('files')} saveModel={saveModel} saveApproval={saveApproval}
@@ -1051,8 +1160,24 @@ function Main() {
       <header class="panel-heading"><h2>{shownPanel() === 'review' ? editPanelTitle() : shownPanel() === 'files' ? say('files') : shownPanel() === 'history' ? tr('historySearch', '搜索历史') : shownPanel() === 'skills' ? tr('skills', 'Skills') : shownPanel() === 'plugins' ? tr('plugins', '插件') : say('context')}</h2><button class="icon-button" title={tr('close', '关闭')} aria-label={tr('close', '关闭')} onClick={() => setPanel(null)}><X size={16} /></button></header>
       <ComponentWidget name="inspector" label={say('panel')} />
       <ResizeHandle label={tr('resizeInspector', '调整检查器宽度')} value={inspectorWidth} change={setInspectorWidth} min={300} max={720} storage="inspectorWidth" reverse />
-      <Show when={shownPanel() === 'review'}><div class="panel-content review-content"><Show when={boot()?.editRecovery?.length}><p role="alert">{boot()!.editRecovery!.join(' · ')}</p><button class="button quiet" data-act="edit-recover">{tr('retry', '重试恢复')}</button></Show><Show when={view()?.edits.length} fallback={<p class="panel-help">{tr('noChanges', '没有待审核的文件改动')}</p>}><div innerHTML={fileReviewGroups(view()!.edits)} /></Show></div></Show>
-      <Show when={shownPanel() === 'files'}><div class="panel-content files-content"><label class="file-filter"><Search size={14} /><input placeholder={tr('filter', '筛选文件')} value={fileQuery()} onInput={event => setFileQuery(event.currentTarget.value)} /></label><Show when={selectedFile()}><div class="source-preview"><div class="source-header"><button class="subtle-link" onClick={() => setSelectedFile('')}>← {say('files')}</button><button class="subtle-link" classList={{ selected: contextFiles().includes(selectedFile()) }} onClick={() => toggleContext(selectedFile())}>{contextFiles().includes(selectedFile()) ? tr('removeContext', '移出上下文') : tr('addContext', '加入上下文')}</button></div><div class="source-path">{selectedFile()}</div><pre>{source()}</pre></div></Show><div class="file-list"><FileTree files={overview()?.files || []} filter={fileQuery()} open={path => void loadFile(path)} /></div><Show when={pendingEdits().length}><div class="panel-callout"><ShieldCheck size={15} /><div><strong>{say('review')}</strong><small>{pendingEdits().map(edit => edit.path).slice(0, 2).join(' · ')}</small></div><button class="subtle-link" onClick={openReview}>→</button></div></Show></div></Show>
+      <Show when={shownPanel() === 'review'}><div class="panel-content review-content">
+        <Show when={boot()?.editRecovery?.length}><p role="alert">{boot()!.editRecovery!.join(' · ')}</p><button class="button quiet" data-act="edit-recover">{tr('retry', '重试恢复')}</button></Show>
+        <Show when={view()?.edits.length} fallback={<p class="panel-help">{tr('noChanges', '没有待审核的文件改动')}</p>}><div innerHTML={fileReviewGroups(view()!.edits)} /></Show>
+      </div></Show>
+      <Show when={shownPanel() === 'files'}><div class="panel-content files-content">
+        <label class="file-filter"><Search size={14} />
+          <input placeholder={tr('filter', '筛选文件')} value={fileQuery()} onInput={event => setFileQuery(event.currentTarget.value)} />
+        </label>
+        <Show when={selectedFile()} keyed>{target=>
+          <SourcePreview target={target} locale={locale()} selected={contextFiles().includes(target.path)}
+            close={()=>setSelectedFile(undefined)} toggle={()=>toggleContext(target.path)} notify={notify}/>
+        }</Show>
+        <div class="file-list"><FileTree files={overview()?.files || []} filter={fileQuery()} open={path => openSource({path})} /></div>
+        <Show when={pendingEdits().length}><div class="panel-callout"><ShieldCheck size={15} />
+          <div><strong>{say('review')}</strong><small>{pendingEdits().map(edit => edit.path).slice(0, 2).join(' · ')}</small></div>
+          <button class="subtle-link" onClick={openReview}>→</button>
+        </div></Show>
+      </div></Show>
       <Show when={shownPanel() === 'history'}>
         <HistorySearchPanel state={historySearch} core={core()} locale={locale()} untitled={say('new')} openMatch={openHistoryMatch} tr={tr} />
       </Show>
@@ -1063,7 +1188,10 @@ function Main() {
             fallback={<div class="panel-empty"><BookOpen size={21} /><p>{tr('noSkills', '没有可用的 Skills')}</p></div>}>
             <div class="skill-select-list"><For each={turns.availableSkills()}>{skill =>
               <label class="skill-select-row">
-                <input type="checkbox" checked={selectedSkills().includes(skill.id)} onChange={() => toggleSelection('skill', skill.id)} />
+                <input type="checkbox" checked={selectedSkills().includes(skill.id)} onChange={event=>{
+                  toggleSkill(skill.id);
+                  event.currentTarget.checked=selectedSkills().includes(skill.id);
+                }} />
                 <span>
                   <strong>{skill.name}</strong>
                   <Show when={skill.description}><small>{skill.description}</small></Show>
@@ -1075,9 +1203,9 @@ function Main() {
           <button class="button quiet full-width" onClick={() => openPreferences('skills')}>{tr('skillAdvanced', 'AI 起草和导入')}</button>
         </div>
       </Show>
-      <Show when={shownPanel() === 'plugins'}><div class="panel-content plugin-content"><Show when={window.nuvoraWindow}><button class="subtle-link" onClick={()=>resetTitlebar(titlebarScope())}>{tr('titlebarReset','恢复默认标题栏')}</button></Show><p class="panel-help">{tr('pluginSelectionHelp', '插件可提供工具、技能、功能组件或界面扩展。启用后，可为本轮选择工具。')}</p><Show when={overview()?.plugins.length} fallback={<div class="panel-empty"><Puzzle size={21} /><p>{tr('noPlugins', '还没有安装插件')}</p></div>}><div class="plugin-select-list"><For each={overview()?.plugins || []}>{plugin => {
+      <Show when={shownPanel() === 'plugins'}><div class="panel-content plugin-content"><Show when={window.nuvoraWindow}><button class="subtle-link" onClick={()=>resetTitlebar(titlebarScope())}>{tr('titlebarReset','恢复默认标题栏')}</button></Show><p class="panel-help">{tr('pluginSelectionHelp', '启用的工具会自动用于适用的对话，执行前遵循你的审批设置。')}</p><Show when={overview()?.plugins.length} fallback={<div class="panel-empty"><Puzzle size={21} /><p>{tr('noPlugins', '还没有安装插件')}</p></div>}><div class="plugin-select-list"><For each={overview()?.plugins || []}>{plugin => {
         const applicable = () => plugin.manifest.modes.includes(core() === 'daily' ? 'chat' : mode());
-        return <article class="plugin-select-row"><div class="plugin-select-top"><strong>{plugin.manifest.name}</strong><span classList={{ 'plugin-status': true, on: plugin.enabled }}>{plugin.enabled ? tr('pluginEnabled', '已启用') : tr('pluginDisabled', '已停用')}</span></div><p>{plugin.manifest.description}</p><small>{plugin.manifest.id} · {plugin.manifest.version} · {pluginLabels(plugin.manifest,t)}</small><div class="plugin-select-actions"><Show when={window.nuvoraWindow && !window.nuvoraWindow.safeMode && plugin.enabled && plugin.manifest.titlebar}><label class="settings-check"><input type="checkbox" checked={permitted(titlebarScope(),plugin)} onChange={e=>authorize(titlebarScope(),plugin,e.currentTarget.checked)}/>{tr('titlebarGrant','允许更改此窗口的标题栏（将运行插件的 HTML、CSS 与脚本）')}</label></Show><Show when={plugin.enabled && plugin.manifest.tools.length > 0 && applicable()}><label class="settings-check"><input type="checkbox" checked={selectedPlugins().includes(plugin.manifest.id)} onChange={() => toggleSelection('plugin', plugin.manifest.id)} /><span>{tr('pluginUse', '用于本轮')}</span></label></Show><Show when={plugin.enabled && plugin.manifest.skills?.length && applicable()}><button class="subtle-link" onClick={() => setPanel('skills')}>{tr('skills', '技能')}</button></Show><Show when={(plugin.manifest.theme || plugin.manifest.customization) && plugin.enabled}><button class="subtle-link" onClick={() => void activatePluginTheme(overview()?.themePlugin === plugin.manifest.id ? '' : plugin.manifest.id)}>
+        return <article class="plugin-select-row"><div class="plugin-select-top"><strong>{plugin.manifest.name}</strong><span classList={{ 'plugin-status': true, on: plugin.enabled }}>{plugin.enabled ? tr('pluginEnabled', '已启用') : tr('pluginDisabled', '已停用')}</span></div><p>{plugin.manifest.description}</p><small>{plugin.manifest.id} · {plugin.manifest.version} · {pluginLabels(plugin.manifest,t)}</small><div class="plugin-select-actions"><Show when={window.nuvoraWindow && !window.nuvoraWindow.safeMode && plugin.enabled && plugin.manifest.titlebar}><label class="settings-check"><input type="checkbox" checked={permitted(titlebarScope(),plugin)} onChange={e=>authorize(titlebarScope(),plugin,e.currentTarget.checked)}/>{tr('titlebarGrant','允许更改此窗口的标题栏（将运行插件的 HTML、CSS 与脚本）')}</label></Show><Show when={plugin.enabled && plugin.manifest.skills?.length && applicable()}><button class="subtle-link" onClick={() => setPanel('skills')}>{tr('skills', '技能')}</button></Show><Show when={providesAppearance(plugin.manifest) && plugin.enabled}><button class="subtle-link" onClick={() => void activatePluginTheme(overview()?.themePlugin === plugin.manifest.id ? '' : plugin.manifest.id)}>
           {overview()?.themePlugin === plugin.manifest.id
             ? tr('pluginResetAppearance','恢复默认外观')
             : plugin.manifest.customization ? tr('customApply','应用外观') : tr('themeUse','应用主题')}

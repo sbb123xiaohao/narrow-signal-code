@@ -5,7 +5,7 @@ import { err, lang, t } from './i18n.js';
 import { E, api, btn, daily, dialog, downloadBlob, icon, modal, opts, titlebar, toast } from './ui.js';
 import { getOver, provider, workspace } from './state.js';
 import { confirmDialog, modalError } from './modals.js';
-import { examplePlugin, exampleTheme, pluginManifestLimit } from '../shared/plugins.js';
+import { examplePlugin, exampleTheme, pluginManifestLimit, providesAppearance } from '../shared/plugins.js';
 import type { InstalledPlugin, OpenClawPlugin, PluginCall, PluginManifest } from '../shared/plugins.js';
 
 const pretty = (value: unknown) => JSON.stringify(value, null, 2);
@@ -28,14 +28,14 @@ export function runtimeCapabilities(plugin: PluginManifest) {
 
 function localRow(row: InstalledPlugin) {
   const { manifest: plugin, enabled } = row;
-  const theme = plugin.theme || plugin.customization;
+  const theme = providesAppearance(plugin);
   const selectedTheme = getOver().themePlugin === plugin.id;
   const components = Object.keys(plugin.customization?.components ?? {});
   const componentsActive = Object.values(getOver().componentPlugins ?? {}).includes(plugin.id);
   const nodeTools = plugin.tools.filter(tool => tool.runtime === 'node');
   const nodePermissions = [...new Set(nodeTools.flatMap(tool => tool.permissions ?? []))];
   return `<article class="plugin-row"><div class="plugin-row-head"><div><h3>${E(plugin.name)}</h3><small>${E(plugin.id)} · ${E(plugin.version)}</small></div>
-    <span class="plugin-status ${enabled?'on':''}">${t(enabled?'pluginEnabled':'pluginDisabled')}</span></div>
+    ${btn(enabled?'plugin-disable':'plugin-enable',t(enabled?'pluginDisable':'pluginEnable'),'',enabled?'btn':'btn primary',plugin.id)}</div>
     <p class="plugin-meta plugin-capabilities">${E(pluginLabels(plugin,t))}</p>
     ${plugin.tools.some(tool=>tool.files==='workspace')?'<p class="hint">'+E(t('workspaceRead'))+'</p>':''}
     ${plugin.description?'<p>'+E(plugin.description)+'</p>':''}
@@ -47,12 +47,11 @@ function localRow(row: InstalledPlugin) {
     <div class="plugin-meta">${plugin.modes.filter(mode=>coreModes().includes(mode)).map(mode=>E(t(mode))).join(' · ')}${nodeTools.length?' · '+E(t('nodeRuntime'))+(nodePermissions.length?' · '+E(nodePermissions.map(permissionLabel).join(' · ')):''):''}${plugin.tools.some(tool=>tool.openClaw)?' · OpenClaw':''}${plugin.tools.some(tool=>tool.mcp)?' · MCP':''}${plugin.tools.some(tool=>tool.openClaw||tool.mcp)?' · '+E(t('executionExternal')):''}</div>
     <div class="actions plugin-actions">
     ${theme&&enabled ? selectedTheme ? btn('plugin-theme',t(plugin.customization ? 'pluginResetAppearance' : 'themeReset'),'','btn') : btn('plugin-theme',t(plugin.customization?'customApply':'themeUse'),'','btn',plugin.id) : ''}
-    ${enabled && components.length ? btn('plugin-components-apply',t('customApplyComponents'),'','btn',plugin.id) : ''}
+    ${enabled && components.length && !selectedTheme && !componentsActive ? btn('plugin-components-apply',t('customApplyComponents'),'','btn',plugin.id) : ''}
     ${componentsActive ? btn('plugin-components-reset',t('customResetComponents'),'','btn',plugin.id) : ''}
-    ${theme ? btn('plugin-customize', t('customEdit'), 'appearance', 'btn', plugin.id) : ''}
+    ${theme || plugin.customization ? btn('plugin-customize', t('customEdit'), 'appearance', 'btn', plugin.id) : ''}
     ${btn('plugin-config',t('pluginEdit'),'code','btn',plugin.id)}
     ${btn('plugin-export',t('pluginExport'),'down','btn',plugin.id)}
-    ${btn(enabled?'plugin-disable':'plugin-enable',t(enabled?'pluginDisable':'pluginEnable'),'','btn',plugin.id)}
     ${btn('plugin-remove-ask',t('remove'),'trash','btn danger',plugin.id)}</div></article>`;
 }
 

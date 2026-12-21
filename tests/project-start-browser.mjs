@@ -20,9 +20,8 @@ try {
   welcome.setDefaultTimeout(10000);
   await welcome.goto(service.address + '/work');
   const intro = welcome.locator('.startup-intro[open]');
-  await intro.waitFor();
-  assert.equal(await intro.locator('.intro-logo').evaluate(el => getComputedStyle(el).animationDuration),'2s');
-  await intro.waitFor({state:'detached'});
+  await welcome.locator('#root:not([data-launching])').waitFor();
+  assert.equal(await intro.count(),0);
   const wizard = welcome.locator('#welcome-dialog[open]');
   await wizard.waitFor();
   await wizard.locator('#welcome-language').selectOption('en');
@@ -135,7 +134,8 @@ try {
   assert.equal(await page.locator('.usage-summary > summary').isVisible(), false);
   assert.equal(await page.locator('#work-checks').isVisible(), false);
   await page.locator('.composer-options-trigger').click();
-  await page.locator('#composer-options:popover-open #work-checks').waitFor();
+  await page.locator('#composer-options:popover-open').waitFor();
+  assert.equal(await page.locator('#work-checks').count(),0);
   await page.keyboard.press('Escape');
   assert.equal(await page.locator('#composer-options:popover-open').count(), 0);
   const reading = page.locator('.conversation-column');
@@ -192,10 +192,65 @@ try {
   await page.locator('.sidebar-content').waitFor();
   checks.push('work has one upper-right TODO with completion progress, narrow keyboard dismissal, themed surfaces and settings entry points');
 
+  const resize = page.locator('.sidebar .resize-handle');
+  // During the opening transition the handle moves between pointer events.
+  await page.waitForFunction(() => !document.querySelector('.app-frame').getAnimations()
+    .some(animation => animation.transitionProperty === '--sidebar-open' && animation.playState === 'running'));
+  const edge = await resize.boundingBox();
+  const x = Math.round(edge.x+edge.width/2), y = Math.round(edge.y+40);
+  const originalWidth = Number(await resize.getAttribute('aria-valuenow'));
+  await page.mouse.move(x,y);
+  await page.mouse.down();
+  await page.mouse.move(x+40,y);
+  assert.equal(Number(await resize.getAttribute('aria-valuenow')),originalWidth+40);
+  await page.evaluate(() => window.dispatchEvent(new Event('blur')));
+  await page.mouse.move(x-28,y);
+  await page.mouse.up();
+  assert.equal(Number(await resize.getAttribute('aria-valuenow')),originalWidth+40);
+  assert.equal(await page.locator('html.resizing').count(),0);
+  await page.setViewportSize({width:744,height:740});
+  await page.locator('.mobile-menu').click();
+  await page.locator('.sidebar-content').waitFor();
+  assert.equal(await resize.isVisible(),false);
+  await page.keyboard.press('Escape');
+  await page.setViewportSize({width:1440,height:900});
+  checks.push('losing focus ends sidebar resizing and the fixed drawer has no draggable edge');
+
+  const draft = page.locator('#prompt');
+  await draft.fill('Only for the first folder');
+  await page.locator('.mode-switch button').first().click();
+  await page.locator('#composer-attachments').setInputFiles({name:'first.txt',mimeType:'text/plain',buffer:Buffer.from('first folder only')});
+  await page.locator('.attachment-chip').waitFor();
   nextChoice = second;
   await page.locator('.project-picker .subtle-link').click();
   await page.locator('.project-crumb > span').getByText('another-folder',{exact:true}).waitFor();
+  assert.equal(await draft.inputValue(),'');
+  assert.equal(await page.locator('.attachment-chip').count(),0);
+  assert.equal(await page.locator('.mode-switch').getAttribute('data-active'),'build');
+  await draft.fill('Only for the second folder');
+  const originalPath = await fs.realpath(root);
+  const moved = path.join(base,'moved-folder');
+  await fs.rename(root,moved);
+  await page.locator('#project-select').selectOption(originalPath);
+  await page.locator('.toast').filter({hasText:'Project folder not found'}).waitFor();
+  assert.equal(await page.locator('#project-select').inputValue(),await fs.realpath(second));
+  assert.equal(await draft.inputValue(),'Only for the second folder');
+  assert.equal(await page.locator('.toast').evaluate(node =>
+    node.getBoundingClientRect().bottom < document.querySelector('#prompt').getBoundingClientRect().top),true);
+  await fs.rename(moved,root);
+  const switchTo = async (root, expected) => {
+    await page.locator('#project-select').selectOption(await fs.realpath(root));
+    await page.locator('.project-crumb > span').getByText(path.basename(root),{exact:true}).waitFor();
+    assert.equal(await page.locator('#project-select').inputValue(),await fs.realpath(root));
+    assert.equal(await draft.inputValue(),expected);
+  };
+  await switchTo(root,'Only for the first folder');
+  assert.equal(await page.locator('.mode-switch').getAttribute('data-active'),'plan');
+  assert.equal(await page.locator('.attachment-chip').innerText(),'first.txt');
+  await switchTo(second,'Only for the second folder');
+  assert.equal(await page.locator('.attachment-chip').count(),0);
   await page.reload(); await page.locator('#prompt').waitFor(); assert.equal(await page.locator('.todo-dock').count(), 0);
+  assert.equal(await draft.inputValue(),'Only for the second folder');
   assert.equal((await workBoot()).project.root, await fs.realpath(second));
   assert.equal(await page.locator('.main-stage #project-form').count(), 0);
   await assert.rejects(fs.stat(path.join(base, 'data', 'nuvora-starter')));
@@ -208,12 +263,16 @@ try {
   await page.locator('.command-palette[open] .command-row').getByText(path.basename(root),{exact:true}).click();
   await page.locator('.project-crumb > span').getByText(path.basename(root),{exact:true}).waitFor();
   await page.locator('.plugin-content').waitFor({state:'detached'});
+  assert.equal(await draft.inputValue(),'Only for the first folder');
+  assert.equal(await page.locator('.attachment-chip').count(),0,'attachments are never stored by a page reload');
+  checks.push('switching folders restores only the selected draft, with attachments held in memory');
   checks.push('switching projects from command search clears the previous project’s plugin panel');
 
   webService = await startServer({dir:path.join(base, 'browser-only')});
   await page.goto(webService.address + '/work'); await emptyTitle.waitFor();
   await interfaceLanguage(page, 'en');
   if(process.env.NUVORA_UI_SCREENSHOTS)await page.screenshot({path:path.join(process.env.NUVORA_UI_SCREENSHOTS, 'work-empty.png')});
+  await draft.fill('Before the browser folder picker');
   await projectAdd.click();
   const projectForm = page.locator('#project-form');
   const pathInput = projectForm.locator('[name=root]');
@@ -229,6 +288,7 @@ try {
   await settings.locator('.preftab[data-v=skills]').click();
   await pathInput.fill(root); await projectForm.locator('button').click();
   await settings.locator('[data-act=skill-editor]').waitFor();
+  assert.equal(await draft.inputValue(),'Before the browser folder picker');
   await settings.locator('[data-act=skill-editor]').click();
   await page.locator('#skill-save [name=name]').fill('Project settings fixture');
   await page.locator('#skill-save [name=body]').fill('Use the project conventions.');

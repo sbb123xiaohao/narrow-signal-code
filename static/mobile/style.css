@@ -35,10 +35,18 @@ input, select, textarea { padding: 9px 10px; width: 100%; min-height: 42px; }
 .row :is(input, select) { flex: 1; }
 .toolbar { justify-content: space-between; }
 .switch { display: flex; gap: 6px; }
-#messages { display: grid; gap: 9px; list-style: none; padding: 0; margin: 0 0 12px; max-height: 54dvh; overflow: auto; }
+#messages { display: grid; grid-template-columns: minmax(0, 1fr); gap: 9px; list-style: none; padding: 0; margin: 0 0 12px; max-height: 54dvh; overflow: auto; overflow-anchor: none; }
 #messages li { padding: 9px 12px; white-space: pre-wrap; overflow-wrap: anywhere; border-radius: var(--m-radius-md); background: var(--m-soft); max-width: 94%; }
 #messages li[data-role=user] { justify-self: end; background: var(--m-accent-soft); }
 #messages b { display: block; font-size: var(--m-text-sm); color: var(--m-muted); margin-bottom: 3px; }
 #history-note, #billing summary { font-size: var(--m-text-lg); color: var(--m-muted); }
+#earlier { display: block; margin: 0 auto 8px; color: var(--m-accent-text); }
+#history-note { text-align: center; }
+#history-note:empty { margin: 0; }
+#saved-drafts { margin-top: 14px; color: var(--m-ink-soft); }
+#saved-drafts summary { cursor: pointer; color: var(--m-accent-text); }
+#saved-drafts p { margin: 8px 0; font-size: var(--m-text-lg); }
+#draft-texts { max-height: 34dvh; overflow: auto; overflow-wrap: anywhere; }
+#draft-texts pre { white-space: pre-wrap; font: inherit; background: var(--m-soft); padding: 10px; border-radius: var(--m-radius-md); }
 #billing .row, #portal { margin-top: 12px; }
 :focus-visible { outline: 2px solid var(--m-accent-text); outline-offset: 2px; }

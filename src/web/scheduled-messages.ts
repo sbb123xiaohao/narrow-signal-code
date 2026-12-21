@@ -2,7 +2,7 @@ import { err, lang, t } from './i18n.js';
 import { api, btn, date, dialog, E, guardDialogLoad, ib, modal, opts, sessionName, titlebar } from './ui.js';
 import { field } from './modals.js';
 import { getBoot, getView, provider } from './state.js';
-import { scheduleDate, scheduleFields, submittedTiming } from './schedule-form.js';
+import { loadScheduleRows, savedFormUnchanged, scheduleDate, scheduleFields, submittedTiming, submitSchedule } from './schedule-form.js';
 import type { ScheduledMessage } from '../shared/contracts.js';
 import type { ScheduleRun } from '../shared/schedules.js';
 
@@ -17,18 +17,17 @@ function resultButton(session: string | null, message: string | null) {
 export async function refreshScheduledMessages() {
   const list = document.getElementById('scheduled-list');
   if (!modal.open || !list) return;
-  const rows = await api<ScheduledMessage[]>('schedules');
-  if (!modal.open || !list.isConnected) return;
+  const rows = await loadScheduleRows<ScheduledMessage>(list,'schedules');
+  if (!rows) return;
   const signature = JSON.stringify(rows);
   if (rendered.get(list) === signature) return;
-  const sessions = getBoot().sessions;
   list.innerHTML = rows.map(row => {
     const available = row.status !== 'running' && row.status !== 'done';
     const label = row.queued ? 'scheduleQueued' : statuses[row.status];
     const pause = row.status === 'paused' ? 'resume' : 'pause';
-    return `<article class="scheduled-row">
+    return `<article class="scheduled-row" data-revision="${E(row.revision)}">
       <p class="scheduled-text">${E(row.text)}</p>
-      <small>${E(sessionName({title:row.sessionTitle,main:sessions.find(s=>s.id===row.session)?.main??0}))} · ${E(scheduleDate(row))} · ${E(row.providerName)} / ${E(row.model)}</small>
+      <small>${E(sessionName({title:row.sessionTitle,main:row.sessionMain}))} · ${E(scheduleDate(row))} · ${E(row.providerName)} / ${E(row.model)}</small>
       <div class="actions scheduled-actions">
         <b>${t(label)}</b>${resultButton(row.resultSession, row.message)}
         ${btn('scheduled-history',t('scheduleHistory'),'clock','textbtn',row.id)}
@@ -53,11 +52,19 @@ export async function scheduledMessages(id = '') {
   }
   const p = provider();
   const sessions = getBoot().sessions.map(s=>[s.id,sessionName(s)]);
+  // A newly created destination may not be in this tab's sidebar yet.
+  // Never let the browser silently select a different recipient.
+  if(editing){
+    const label=sessionName({title:editing.sessionTitle,main:editing.sessionMain});
+    const entry=sessions.find(([id])=>id===editing!.session);
+    if(entry)entry[1]=label;
+    else sessions.push([editing.session,label]);
+  }
   const savedModel = editing ? E(editing.providerName) + ' / ' + E(editing.model) : E(p.name) + ' / ' + E(p.model);
   dialog(titlebar(t(editing ? 'scheduleEdit' : 'scheduledMessages')) + `
     <div class="actions">${btn('reminders',t('reminders'),'clock','textbtn')}</div>
     <p class="hint">${t('scheduleHint')}</p>
-    ${p.model || editing ? `<form id="schedule-form" data-provider="${E(p.id)}" data-base="${E(p.base)}" data-model="${E(p.model)}" ${editing ? 'data-id="'+E(editing.id)+'"' : ''}>
+    ${p.model || editing ? `<form id="schedule-form" data-provider="${E(p.id)}" data-base="${E(p.base)}" data-model="${E(p.model)}" ${editing ? 'data-id="'+E(editing.id)+'" data-revision="'+E(editing.revision)+'"' : ''}>
       ${field('schedulePrompt',`<textarea name="text" rows="3" maxlength="8000" required>${E(editing?.text ?? '')}</textarea>`)}
       ${field('scheduleSession','<select name="session">'+opts(sessions,editing?.session ?? getView().session.id)+'</select>')}
       ${scheduleFields(editing)}
@@ -75,21 +82,24 @@ export async function saveSchedule(form: HTMLFormElement, fields: FormData) {
   if (button.disabled) return;
   button.disabled = true;
   try {
-    await api('schedule', { action: form.dataset.id ? 'edit' : 'add', id: form.dataset.id,
+    await submitSchedule(form,'schedule',{
       session: fields.get('session'), text: fields.get('text'), locale: lang(),
       provider: form.dataset.provider, base: form.dataset.base, model: form.dataset.model, useCurrent: fields.has('use-current'),
       ...submittedTiming(form, fields) });
     if (!modal.open || !form.isConnected) return;
-    if (form.dataset.id) await scheduledMessages();
-    else { form.reset(); await refreshScheduledMessages(); }
+    if (savedFormUnchanged(form, fields)) {
+      if (form.dataset.id) return await scheduledMessages();
+      form.reset();
+    }
+    await refreshScheduledMessages();
   } finally { button.disabled = false; }
 }
 
 async function refreshRuns() {
   const list = document.getElementById(runsPane);
   if (!modal.open || !list) return;
-  const rows = await api<ScheduleRun[]>('schedule/runs?id=' + encodeURIComponent(list.dataset.id!));
-  if (!modal.open || !list.isConnected) return;
+  const rows = await loadScheduleRows<ScheduleRun>(list,'schedule/runs?id=' + encodeURIComponent(list.dataset.id!));
+  if (!rows) return;
   const signature = JSON.stringify(rows);
   if (rendered.get(list) === signature) return;
   list.innerHTML = rows.map(run => `<article class="scheduled-row">

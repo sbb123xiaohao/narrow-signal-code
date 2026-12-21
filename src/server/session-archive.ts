@@ -1,13 +1,31 @@
-import { randomUUID } from 'node:crypto';
-import { Problem, nonempty, str } from '../shared/contracts.js';
+import { Problem, requiredText, storedText, clipText } from '../shared/contracts.js';
 import type { ChatMessage, ContextUsage, Core, DocumentPart, Project } from '../shared/contracts.js';
-import { sessionArchiveLimit } from '../shared/session-archive.js';
+import { sessionArchiveLimit, sessionItemLimit, type SessionRemoval } from '../shared/session-archive.js';
 import { attachments } from './assistant.js';
-import { FILE_LIMIT } from './files.js';
+import { digest, FILE_LIMIT, isWorkspacePath } from './files.js';
 import type { Store } from './store.js';
 import { readCache } from '../shared/cache-usage.js';
 
 const format = 'nuvora-session';
+
+// Scope the confirmation to the selected session. Other conversations can
+// keep receiving messages while this dialog is open. Never load attachments.
+export function removalPreview(store:Store,project:string,id:string):SessionRemoval {
+  const session=store.getSession(project,id);
+  const rows=(query:string)=>store.db.prepare(query+' WHERE session=? ORDER BY rowid').all(id);
+  const messages=rows('SELECT id FROM messages');
+  const tasks=rows('SELECT id,revision,position,done FROM tasks');
+  const edits=rows('SELECT id,status FROM edits');
+  const schedules=rows('SELECT id,text,due,repeat,timezone,provider,status,paused,queued_at FROM scheduled_messages');
+  const link=store.db.prepare('SELECT thread,enabled FROM live_links WHERE session=?').get(id);
+  const revision=digest(JSON.stringify([session,messages,tasks,edits,schedules,link,
+    rows('SELECT id,status FROM plans'),rows('SELECT id,status FROM plugin_calls'),
+    rows('SELECT id FROM agent_inputs'),rows('SELECT id,status FROM agent_runs'),
+    rows('SELECT id,status FROM investigations')]));
+  return {id,title:session.title,main:session.main,messages:messages.length,tasks:tasks.length,
+    applied:edits.filter(edit=>edit.status==='applied').length,schedules:schedules.length,linked:Boolean(link),revision};
+}
+
 type ArchivedMessage = Omit<ChatMessage, 'id' | 'session'>;
 type Snapshot = {
   format: typeof format;
@@ -19,6 +37,8 @@ type Snapshot = {
 };
 
 const invalid = () => new Problem(400, 'session_archive_invalid');
+const text = (value:unknown,limit:number) => storedText(value,limit,'session_archive_invalid');
+const required = (value:unknown,limit:number) => requiredText(value,limit,'session_archive_invalid');
 function record(value: unknown): Record<string, unknown> {
   if (!value || typeof value !== 'object' || Array.isArray(value)) throw invalid();
   return value as Record<string, unknown>;
@@ -41,16 +61,24 @@ function context(value: unknown): ContextUsage | undefined {
 function parts(value: unknown): DocumentPart[] {
   if (!Array.isArray(value) || value.length > 18) throw invalid();
   const items = value.map(record);
-  const projectFile = (item: Record<string, unknown>) => item.type === 'text' && typeof item.name === 'string' && item.name.startsWith('workspace/');
+  // Investigation excerpts carry a project path and two line numbers.
+  // They may exceed the upload filename limit and never require a disk read.
+  const projectFile = (item: Record<string, unknown>) => {
+    if (item.type !== 'text' || typeof item.name !== 'string') return false;
+    if (item.name.startsWith('workspace/') && item.name.length <= 510) return true;
+    if (item.name.length <= 200) return false;
+    const label = /^(.{1,500})#L([1-9]\d{0,6})-L([1-9]\d{0,6})$/.exec(item.name);
+    return Boolean(label && isWorkspacePath(label[1]) && Number(label[2]) <= Number(label[3]));
+  };
   const files = items.filter(projectFile);
   if (files.length > 12) throw invalid();
   const uploads = attachments(items.filter(item => !projectFile(item)));
   let next = 0;
   return items.map(item => {
     if (!projectFile(item)) return uploads[next++];
-    const name = nonempty(item.name, 510, 'session_archive_invalid');
-    const data = str(item.data, FILE_LIMIT, 'session_archive_invalid');
-    if (Buffer.byteLength(data) > FILE_LIMIT || data.includes('\0')) throw invalid();
+    const name = text(item.name,518);
+    const data = text(item.data,FILE_LIMIT);
+    if (Buffer.byteLength(data) > FILE_LIMIT) throw invalid();
     return { name, type: 'text', data };
   });
 }
@@ -60,30 +88,36 @@ function archiveMessage(value: unknown): ArchivedMessage {
   const { role, created, cost } = raw;
   if ((role !== 'user' && role !== 'assistant') || typeof created !== 'number' || !Number.isSafeInteger(created) ||
       Math.abs(created) > 8.64e15 || (cost != null && (typeof cost !== 'number' || !Number.isFinite(cost) || cost < 0))) throw invalid();
-  const origin = raw.origin == null ? undefined : nonempty(raw.origin, 80, 'session_archive_invalid');
+  const origin = raw.origin == null ? undefined : required(raw.origin,80);
   const input=count(raw.input),cache=readCache(raw.cache,input);
   return {
     role, created, origin,
-    text: str(raw.text, 500_000, 'session_archive_invalid'),
+    text: text(raw.text,500_000),
     parts: parts(raw.parts),
     input, output: count(raw.output), cost: cost ?? null, cache,
-    model: raw.model == null ? null : str(raw.model, 160, 'session_archive_invalid'),
+    model: raw.model == null ? null : text(raw.model,160),
     duration: count(raw.duration), contextUsage: context(raw.contextUsage),
   };
 }
 
-function snapshot(store: Store, project: Project, core: Core, id: string): Snapshot {
+function snapshot(store: Store, project: Project, core: Core, id: string, payloads:boolean): Snapshot {
   const session = store.getSession(project.id, id);
   const storage = store.db.prepare(`SELECT count(*) AS messages,
     coalesce(sum(length(cast(coalesce(text,'') AS blob))+length(cast(parts AS blob))),0) AS bytes
     FROM messages WHERE session=?`).get(id)!;
   const tasks = store.tasks(id);
-  if (Number(storage.messages) > 5000 || Number(storage.bytes) > sessionArchiveLimit || tasks.length > 5000)
+  if (Number(storage.messages) > sessionItemLimit || Number(storage.bytes) > sessionArchiveLimit || tasks.length > sessionItemLimit)
     throw new Problem(413, 'session_archive_large');
+  if (payloads) {
+    // Account for base64 expansion before reading binary storage providers.
+    const images=store.db.prepare(`SELECT coalesce(sum(((length(i.payload)+2)/3)*4),0) AS bytes
+      FROM message_image_payloads i JOIN messages m ON m.id=i.message WHERE m.session=?`).get(id)!;
+    if(Number(images.bytes)+Number(storage.bytes)>sessionArchiveLimit)throw new Problem(413,'session_archive_large');
+  }
   return {
     format, version: 1, core,
-    title: (session.title.trim() || project.name.trim() || 'Narrow Signal').slice(0, 150),
-    messages: store.history(id, true, false, true).map(m => ({
+    title: clipText(session.title.trim() || project.name.trim() || 'Narrow Signal',150),
+    messages: store.history(id, payloads, false, true).map(m => ({
       origin: m.origin || m.id, role: m.role, text: m.text, created: m.created, parts: m.parts,
       input: m.input, output: m.output, cost: m.cost, model: m.model, duration: m.duration, contextUsage: m.contextUsage, cache:m.cache,
     })),
@@ -104,7 +138,7 @@ function markdown(data: Snapshot) {
 }
 
 export function exportSession(store: Store, project: Project, core: Core, id: string, mode: 'json' | 'md') {
-  const data = snapshot(store, project, core, id);
+  const data = snapshot(store, project, core, id,mode==='json');
   const content = mode === 'md' ? markdown(data) : JSON.stringify(data);
   if (Buffer.byteLength(content) > sessionArchiveLimit) throw new Problem(413, 'session_archive_large');
   return content;
@@ -112,20 +146,15 @@ export function exportSession(store: Store, project: Project, core: Core, id: st
 
 export function importSession(store: Store, project: string, core: Core, data: Record<string, unknown>) {
   if (data.format !== format || data.version !== 1 || (data.core !== 'daily' && data.core !== 'work') ||
-      !Array.isArray(data.messages) || data.messages.length > 5000 || !Array.isArray(data.tasks) || data.tasks.length > 5000) throw invalid();
+      !Array.isArray(data.messages) || data.messages.length > sessionItemLimit || !Array.isArray(data.tasks) || data.tasks.length > sessionItemLimit) throw invalid();
   if (data.core !== core) throw new Problem(400, 'session_archive_core', data.core);
   if (core === 'daily' && data.tasks.length) throw invalid();
-  const title = nonempty(data.title, 150, 'session_archive_invalid');
+  const title = required(data.title,150);
   const messages = data.messages.map(archiveMessage);
   const tasks = data.tasks.map(value => {
     const task = record(value);
     if (typeof task.done !== 'boolean') throw invalid();
-    return { text: nonempty(task.text, 400, 'session_archive_invalid'), done: task.done };
+    return { text: required(task.text,400), done: task.done };
   });
-  return store.tx(() => {
-    const id = store.session(project, title);
-    for (const message of messages) store.message({ ...message, id: randomUUID(), session: id });
-    for (const task of tasks) store.addTask(id, task.text, task.done);
-    return { id };
-  });
+  return store.restoreSession(project,title,messages,tasks);
 }

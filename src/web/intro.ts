@@ -1,14 +1,19 @@
 import { launchGreetingKey } from '../shared/launch-greeting.js';
 import { appearanceProfile, asset, foreground, motionAllowed, pref } from './appearance.js';
 import { t } from './i18n.js';
-import { logo } from './ui.js';
 import { showDialog } from './modal-focus.js';
 import type {} from '../shared/window-controller.js';
 
 const launchMarker='nuvora.launch-presented';
-const builtInDuration=2000;
+let presented=false;
+function alreadyPresented() {
+  if (presented) return true;
+  try { return !!sessionStorage.getItem(launchMarker); }
+  catch { return false; }
+}
+const builtInDuration=1400;
 export function initialGreeting() {
-  if (pref('greeting') !== 'on' || sessionStorage.getItem(launchMarker) ||
+  if (pref('greeting') !== 'on' || alreadyPresented() ||
       new URLSearchParams(location.search).get('companion') === '1') return '';
   return launchGreetingKey(new Date().getHours());
 }
@@ -19,6 +24,12 @@ export async function showIntro(preview=false) {
   const isVideo=visual?.type.startsWith('video/');
   if(!preview&&!motionAllowed())return;
   if(document.querySelector('.startup-intro'))return;
+  // No branded splash or blocking timer on the default launch path.
+  if (!visual && !profile?.label) {
+    const surface = document.querySelector(preview ? '#modal-body' : '#root');
+    if (motionAllowed()) surface?.animate([{opacity: .35}, {opacity: 1}], {duration: 240, easing: 'ease-out'});
+    return;
+  }
 
   const screen=document.createElement('dialog');
   screen.className='startup-intro';
@@ -32,9 +43,15 @@ export async function showIntro(preview=false) {
     screen.style.setProperty('--intro-foreground', foreground(profile.background));
   }
   screen.setAttribute('aria-label',t('startupIntro'));
-  screen.innerHTML=`<div class="intro-visual"><span class="intro-logo">${logo()} <span></span></span></div>`;
-  screen.querySelector('.intro-logo > span:last-child')!.textContent = profile?.label ?? 'Narrow Signal';
-  const stage=screen.querySelector('.intro-visual')!;
+  const stage = document.createElement('div');
+  stage.className = 'intro-visual';
+  screen.append(stage);
+  if (!visual && profile?.label) {
+    const label = document.createElement('span');
+    label.className = 'intro-label';
+    label.textContent = profile.label;
+    stage.append(label);
+  }
   let picture:HTMLVideoElement|HTMLImageElement|undefined;
   if(visual) {
     picture=isVideo?document.createElement('video'):document.createElement('img');
@@ -46,6 +63,10 @@ export async function showIntro(preview=false) {
   const video=picture instanceof HTMLVideoElement?picture:undefined;
   if(video)video.playsInline=true;
   const close=()=>{if(screen.open)screen.close();};
+  screen.addEventListener('click', close);
+  screen.addEventListener('keydown', event => {
+    if (event.key === 'Enter' || event.key === ' ') { event.preventDefault(); close(); }
+  });
   picture?.addEventListener('error',close,{once:true});
   video?.addEventListener('ended',close,{once:true});
 
@@ -73,7 +94,8 @@ export async function showIntro(preview=false) {
 }
 
 export async function presentLaunch() {
-  if(sessionStorage.getItem(launchMarker))return;
-  sessionStorage.setItem(launchMarker,'1');
+  if(alreadyPresented())return;
+  presented=true;
+  try { sessionStorage.setItem(launchMarker,'1'); } catch { /* This tab cannot store launch state. */ }
   if(pref('intro')==='on')await showIntro();
 }

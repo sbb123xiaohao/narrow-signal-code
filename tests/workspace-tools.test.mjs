@@ -141,3 +141,59 @@ test('language navigation uses the selected symbol, follows imports, labels fall
   await assert.rejects(run('navigate-code',{...args,column:30}));
   await assert.rejects(run('navigate-code',{...args,path:'.env'}));
 });
+
+test('source chunk columns remain usable as UTF-16 navigation positions across pages', async t => {
+  const {put,run} = project(t);
+  const prefix = '😀'.repeat(4096);
+  put('wide.txt', prefix + 'target');
+  let cursor, combined = '', target;
+  do {
+    const page = await run('read-lines',{path:'wide.txt',cursor});
+    for (const row of page.results) {
+      assert.equal(row.column,combined.length + 1);
+      assert.ok(row.text.isWellFormed());
+      if (row.text.includes('target')) target = row.column + row.text.indexOf('target');
+      combined += row.text;
+    }
+    cursor = page.next;
+  } while (cursor);
+  assert.equal(combined,prefix+'target');
+  const refs = await run('navigate-code',{path:'wide.txt',line:1,column:target,action:'references'});
+  assert.equal(refs.navigation.symbol,'target');
+});
+
+test('case-insensitive excerpts point to the original match even when lowercasing expands text', async t => {
+  const {put,run} = project(t);
+  put('wide.txt','İ'.repeat(180) + 'Needle' + 'x'.repeat(200));
+  const hit = await run('search-text',{pattern:'wide.txt',query:'needle',caseSensitive:false});
+  assert.match(hit.results[0].text,/Needle/);
+});
+
+test('search snippets never split a surrogate pair at either edge', async t => {
+  const {put,run} = project(t);
+  put('wide.txt','😀'+'a'.repeat(79)+'needle'+'b'.repeat(99)+'🌍');
+  const {results} = await run('search-text',{pattern:'wide.txt',query:'needle'});
+  assert.ok(results[0].text.isWellFormed());
+  assert.match(results[0].text,/needle/);
+});
+
+test('compare and three-way merge use the same CR-only line numbers as read-lines', async t => {
+  const {put,run} = project(t);
+  const {mergeText} = await import('../dist/server/file-merge.js');
+  const base = 'one\rtwo\rthree\r';
+  put('a.txt',base);
+  put('b.txt',base.replace('two','TWO'));
+  assert.deepEqual((await run('compare-files',{path:'a.txt',other:'b.txt'})).results,[
+    {kind:'remove',line:2,column:1,text:'two\r'},{kind:'add',line:2,column:1,text:'TWO\r'},
+  ]);
+  assert.equal(mergeText(base,'ONE\rtwo\rthree\r','one\rtwo\rTHREE\r').join(''),'ONE\rtwo\rTHREE\r');
+});
+
+test('mixed line endings do not redirect a patch to a duplicate or leave a stray carriage return', async () => {
+  const {exactPatch} = await import('../dist/server/patches.js');
+  const apply = (source,oldText,newText) => exactPatch({path:'mixed.txt',source,patches:[{oldText,newText}]}).content;
+  assert.throws(() => apply('head\r\nfoo\nbar\nfoo\r\nbar','foo\nbar','wrong'),{code:'changed'});
+  assert.equal(apply('head\nfoo\r\nbar\r\n','\nbar','\nupdated'), 'head\nfoo\r\nupdated\r\n');
+  assert.equal(apply('head\r\nfoo\nbar\n','foo\nbar','foo\nupdated'),'head\r\nfoo\nupdated\n');
+  assert.equal(apply('abc\r\ndef\nghi\r','abc\ndef\nghi','ABC\ndef\nghi'),'ABC\r\ndef\nghi\r');
+});

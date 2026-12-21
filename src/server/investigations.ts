@@ -1,11 +1,12 @@
 import {randomUUID} from 'node:crypto';
-import {Problem,nonempty,type Investigation,type InvestigationEvidence,type Project,type Provider} from '../shared/contracts.js';
+import {Problem,nonempty,str,type Investigation,type InvestigationEvidence,type Project,type Provider} from '../shared/contracts.js';
 import type {Store} from './store.js';
 import type {SessionRuns} from './session-runs.js';
 import type {StudioUsageRecorder} from './studio-usage.js';
 import type {Result} from './providers.js';
 import {digest} from './files.js';
 import {readProjectFile} from './sandbox-files.js';
+import {numberedLines} from './text-range.js';
 import {excerpt} from './context-memory.js';
 import {beforeHook} from './agent-hooks.js';
 import {recordExchange} from './assistant.js';
@@ -18,15 +19,19 @@ type Host={store:Store;project:Project;session:string;runs:SessionRuns;provider:
 function evidenceFor(root:string,files:unknown):InvestigationEvidence[]{
   if(!Array.isArray(files)||!files.length||files.length>6) throw new Problem(400,'investigation_files');
   return files.map(file=>{
-    const path=nonempty(file?.path,500);
+    const path=str(file?.path,500,'investigation_files');
     const start=file?.start??1,end=file?.end??start+119;
     if(!Number.isSafeInteger(start)||start<1||!Number.isSafeInteger(end)||end<start||end-start>=200)
       throw new Problem(400,'investigation_files');
     const source=readProjectFile(root,path);
     if(!source) throw new Problem(400,'investigation_files',path);
-    const rows=source.text.split(/\r?\n/).slice(start-1,end);
+    const rows:string[]=[];
+    for (const [number,line] of numberedLines(source.text)) {
+      if (number>=start) rows.push(number+' '+line);
+      if (number>=end) break;
+    }
     if (!rows.length) throw new Problem(400,'investigation_files',path);
-    const selected=rows.map((line,i)=>String(i+start)+' '+line).join('\n');
+    const selected=rows.join('\n');
     const text=excerpt(selected,Math.floor(24000/files.length));
     return {path,start,end:start+rows.length-1,text,clipped:text!==selected,digest:digest(source.text)};
   });

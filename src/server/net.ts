@@ -12,7 +12,9 @@ export async function readBytes(req:IncomingMessage, limit:number, code='attachm
 export async function readBody(req:IncomingMessage,limit=6_000_000,limitCode?:string):Promise<Record<string,any>> {
   if(!/^application\/json(?:;|$)/i.test(req.headers['content-type']??'')) throw new Problem(415,'json_required');
   const bytes=await readBytes(req,limit,limitCode);
-  try { const data=JSON.parse(bytes.toString('utf8')); if(!data||Array.isArray(data)||typeof data!=='object') throw Error(); return data; }
+  // Accept an optional leading UTF-8 BOM from Windows editors. Invalid byte
+  // sequences must not turn into replacement characters in a saved record.
+  try { const data=JSON.parse(new TextDecoder('utf-8',{fatal:true}).decode(bytes)); if(!data||Array.isArray(data)||typeof data!=='object') throw Error(); return data; }
   catch { throw new Problem(400,'invalid_input'); }
 }
 export function failure(e:unknown) {

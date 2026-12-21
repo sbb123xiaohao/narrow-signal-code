@@ -2,7 +2,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { createHash, randomUUID } from 'node:crypto';
-import { Problem, commandEditLimit, type Edit, type Project } from '../shared/contracts.js';
+import { Problem, commandEditLimit, isPlainText, type Edit, type Project } from '../shared/contracts.js';
 import { sandboxBackends, type IsolationBackendStatus, type SandboxBackend } from '../shared/permissions.js';
 import { commandToolSource,type InstalledPlugin,type PluginArguments } from '../shared/plugins.js';
 import { checkedPath, exactFileName, FILE_LIMIT, renameName } from './files.js';
@@ -12,6 +12,7 @@ import { type SandboxOutput } from './isolation-runtime.js';
 import { chosenRuntime, componentObject } from './runtime-components.js';
 import { populateProject, readProjectFile, type ProjectFile, type SandboxSnapshot } from './sandbox-files.js';
 import type { Store } from './store.js';
+import { editedSnapshot } from './verification.js';
 
 const minimumTimeout = 1000;
 // The native Windows launcher has its own 18-second deadline. Leave time for shutdown.
@@ -19,11 +20,11 @@ const maximumTimeout = (backend?: SandboxBackend) => backend === 'appcontainer' 
 const defaultTimeout = (backend?: SandboxBackend) => Math.min(30_000, maximumTimeout(backend));
 export function commandInputSchema(backend?: SandboxBackend) {
   return {
-    type: 'object', additionalProperties: false, required: ['program', 'argv'],
+    type: 'object', additionalProperties: false, required: ['program', 'argv', 'verify'],
     properties: {
       program: {type:'string', description:'Executable name or path inside the sandbox'},
       argv: {type:'array', items:{type:'string'}, maxItems:64, description:'One string per literal argument, or [] for no arguments'},
-      verify: {type:'boolean', description:'Set true for a test or validation command. Report results and repair failures.'},
+      verify: {type:'boolean', description:'Required. Use true for tests and validation, false for other commands. Report the actual result.'},
       timeoutMs: {type:'integer', minimum:minimumTimeout, maximum:maximumTimeout(backend), default:defaultTimeout(backend)},
     },
   };
@@ -187,10 +188,13 @@ function collectCommandEdits(store: Store, project: Project, session: string, me
 export function recordCommandResult(store: Store, project: Project, session: string, message: string, call: string, run: CommandRun) {
   const { result, transcript, ...output } = run.output;
   const log=transcript ? saveTranscript(store,session,call,transcript) : undefined;
+  const step=store.db.prepare(`SELECT s.run FROM agent_steps s JOIN plugin_calls c ON c.message=s.message
+    WHERE c.session=? AND c.id=? AND json_extract(c.args,'$.verify')=1`).get(session,call);
+  const snapshot=step && editedSnapshot(store,String(step.run),file=>run.seed.originals.get(file));
   const changes = output.code === 0 && result
     ? collectCommandEdits(store, project, session, message, call, result, run.seed.originals)
     : { changesOmitted: false, editIds: [] };
-  return { output: { ...output, log, coverage: run.seed.coverage, projectFilesOmitted: run.seed.omitted, changesOmitted: changes.changesOmitted },
+  return { output: { ...output, log, coverage: {...run.seed.coverage,editedSnapshot:snapshot}, projectFilesOmitted: run.seed.omitted, changesOmitted: changes.changesOmitted },
     editIds: changes.editIds };
 }
 
@@ -211,7 +215,7 @@ function runVirtualCommand(store: Store, project: Project, revision: string,
   for (const item of changes) {
     const { path, content } = componentObject('sandbox', item);
     if (typeof path !== 'string' || !files.has(path) || typeof content !== 'string' ||
-        content.includes('\0') || Buffer.byteLength(content) > FILE_LIMIT) throw new Problem(422, 'runtime_failed', 'sandbox');
+        !isPlainText(content) || Buffer.byteLength(content) > FILE_LIMIT) throw new Problem(422, 'runtime_failed', 'sandbox');
     files.set(path, content);
   }
   const capture=captureCommand();

@@ -1,6 +1,8 @@
 import { err, lang, t } from './i18n.js';
-import { btn, dialog, E, headers, ib, modal, opts, size, titlebar } from './ui.js';
+import { btn, dialog, E, headers, modal, opts, size, titlebar } from './ui.js';
 import type { DocumentPart } from '../shared/contracts.js';
+import { isPlainText } from '../shared/contracts.js';
+import { matchesRaster } from '../shared/customization.js';
 import { documentLimit, documentTextLimit } from '../shared/documents.js';
 import type { DocumentKind, DocumentText, WordParagraph, WordText } from '../shared/documents.js';
 import {ocrLanguageFor,ocrLanguages,recognizeImage} from './ocr.js';
@@ -30,19 +32,23 @@ async function extract(file:File,kind:DocumentKind):Promise<DraftAttachment> {
 }
 
 async function readAttachment(file:File):Promise<DraftAttachment> {
-  if(file.name.length>200)throw Error(err('invalid_attachment'));
+  if(file.name.length>200||!file.name.trim()||!isPlainText(file.name))throw Error(err('invalid_attachment'));
   if(/\.pdf$/i.test(file.name))return extract(file,'pdf');
   if(/\.docx$/i.test(file.name))return extract(file,'docx');
   if(/\.doc$/i.test(file.name))throw Error(err('document_format'));
-  if(imageType.test(file.type)){
+  const imageExt=/\.(png|jpe?g|webp|gif)$/i.exec(file.name)?.[1].toLowerCase();
+  const mime=imageExt && (!file.type || file.type==='application/octet-stream')
+    ? 'image/'+(imageExt==='jpg'?'jpeg':imageExt) : file.type;
+  if(imageType.test(mime)){
     if(file.size>2_097_152)throw Error(err('attachment_large'));
+    if(!matchesRaster(mime,new Uint8Array(await file.slice(0,12).arrayBuffer())))throw Error(err('invalid_attachment'));
     const data=await new Promise<string>((resolve,reject)=>{
       const reader=new FileReader();
       reader.onload=()=>resolve(String(reader.result).split(',')[1]);
       reader.onerror=()=>reject(Error(err('invalid_attachment')));
       reader.readAsDataURL(file);
     });
-    return {name:file.name,type:'image',mime:file.type,data,size:file.size};
+    return {name:file.name,type:'image',mime,data,size:file.size};
   }
   if(file.size>documentTextLimit)throw Error(err('attachment_large'));
   try {
@@ -60,12 +66,11 @@ export async function readAttachments(files:File[],existing:DraftAttachment[]) {
   return added;
 }
 
-export function attachmentChip(item:DraftAttachment,index:number) {
-  const value=String(index);
-  const selected=item.pdf?.selection.size??0;
-  const selection=item.ocr?.sendText?t('ocrSendText'):item.pdf?(selected?t('pdfSendPages')+' '+selected:t('pdfNeedsText')):'';
-  return `<span class="attachment-chip">${btn('preview-attach',item.name,'attach','chip',value)}
-    ${selection?`<small class="attachment-selection">${E(selection)}</small>`:''}${ib('unattach',t('remove')+' · '+item.name,'close',value,'iconbtn attachment-remove')}</span>`;
+export function attachmentSelection(item?: DraftAttachment) {
+  if (item?.ocr?.sendText) return item.ocr.text.trim() ? t('ocrSendText') : err('ocr_empty');
+  if (!item?.pdf) return '';
+  const selected = item.pdf.selection.size;
+  return selected ? t('pdfSendPages')+' '+selected : t('pdfNeedsText');
 }
 
 export function outgoingAttachments(items:DraftAttachment[],allowUnpreparedPdf=false):DocumentPart[] {
@@ -144,7 +149,13 @@ function bindImage(view:HTMLElement,item:DraftAttachment,changed:()=>void){
   let job:AbortController|undefined;
   cancel.hidden=true;
   if(item.ocr?.truncated)status.textContent=t('attachmentTruncated');
-  text.addEventListener('input',()=>{if(item.ocr)item.ocr.text=text.value;});
+  text.addEventListener('input',()=>{
+    if(!item.ocr)return;
+    const wasEmpty=!item.ocr.text.trim();
+    item.ocr.text=text.value;
+    const isEmpty=!text.value.trim();
+    if(item.ocr.sendText && wasEmpty!==isEmpty)changed();
+  });
   use.addEventListener('change',()=>{if(item.ocr){item.ocr.sendText=use.checked;changed();}});
   cancel.addEventListener('click',()=>job?.abort());
   modal.addEventListener('close',()=>job?.abort(),{once:true});

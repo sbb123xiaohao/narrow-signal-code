@@ -5,7 +5,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { DatabaseSync, type StatementSync } from 'node:sqlite';
 import { randomUUID } from 'node:crypto';
-import { Problem, nonempty, str } from '../shared/contracts.js';
+import { Problem, nonempty, str, requiredText, storedText } from '../shared/contracts.js';
 import type { ChatMessage, DraftPlan, Edit, Mode, Project, Provider, Session, SessionView, Settings, Skill, Task, TaskRun, UsageTotals } from '../shared/contracts.js';
 import { parseSkill } from './skills.js';
 import { agentView } from './agent-progress.js';
@@ -23,7 +23,7 @@ import { approvalModes } from '../shared/permissions.js';
 // Local input sent to a model alongside a user message. The visible and synced
 // conversation still uses the original message text and attachments.
 export type PromptContext = {
-  mode: Mode; text: string; workspaceIndex?: string; taskList?: string; receiptIds: string[];
+  mode: Mode; text: string; workspaceIndex?: string; taskList?: string; receiptIds: string[]; reference?: string;
 };
 type HistoryMessage = ChatMessage & { promptContext?: PromptContext };
 
@@ -195,8 +195,18 @@ export class Store {
   }
   session(project: string, title: string, main = false): string {
     const id=randomUUID();
-    this.db.prepare('INSERT INTO sessions(id,project,title,main,updated) VALUES(?,?,?,?,?)').run(id,project,title,Number(main),Date.now());
+    this.db.prepare('INSERT INTO sessions(id,project,title,main,updated) VALUES(?,?,?,?,?)').run(id,project,storedText(title,150),Number(main),Date.now());
     return id;
+  }
+  restoreSession(project:string, title:string, messages:Omit<ChatMessage,'id'|'session'>[], tasks:{text:string;done:boolean}[]) {
+    return this.tx(()=>{
+      const id=this.session(project,title);
+      for(const message of messages)this.message({...message,id:randomUUID(),session:id});
+      for(const task of tasks)this.addTask(id,task.text,task.done);
+      // A restored copy is new in the sidebar, even if its final message is old.
+      this.db.prepare('UPDATE sessions SET updated=? WHERE id=?').run(Date.now(),id);
+      return {id};
+    });
   }
   fork(project:string,session:string,message:string,title:string){
     this.getSession(project,session);
@@ -218,15 +228,6 @@ export class Store {
   companionId(project:string) {
     return this.kv<string>('companion:'+project,'');
   }
-  companionSession(project:string,title:string) {
-    return this.tx(()=>{
-      const saved=this.companionId(project);
-      if(saved&&this.db.prepare('SELECT id FROM sessions WHERE project=? AND id=?').get(project,saved))return saved;
-      const id=this.session(project,title);
-      this.put('companion:'+project,id);
-      return id;
-    });
-  }
   sessions(project: string): Session[] {
     const ordering = chosenRuntime(this, project, 'session')?.component.order === 'title'
       ? 'title COLLATE NOCASE,updated DESC,rowid DESC' : 'updated DESC,rowid DESC';
@@ -237,14 +238,39 @@ export class Store {
     if (!row) throw new Problem(404,'session_missing');
     return row as unknown as Session;
   }
-  history(session: string, includePayloads = true, includePromptContext = false, original = false): HistoryMessage[] {
-    const log = original ? undefined : sessionLog(this, session)?.replay();
-    const readImage = includePayloads ? this.db.prepare('SELECT payload FROM message_image_payloads WHERE message=? AND part=?') : undefined;
-    return this.db.prepare(`SELECT m.* FROM messages m
+  private transcript(session:string, textOnly=false) {
+    // A cloud snapshot only carries original text and usage. Never materialize
+    // attachments, local context or plugin projections while creating it.
+    const columns=textOnly
+      ? "m.role,m.text,m.created,coalesce(nullif(m.origin,''),m.id) AS origin,m.input,m.output,m.cost,m.model,m.duration,m.cache_read,m.cache_write"
+      : 'm.*';
+    return this.db.prepare(`SELECT ${columns} FROM messages m
       LEFT JOIN live_links l ON l.session=m.session
       LEFT JOIN live_positions p ON p.session=m.session AND p.origin=coalesce(nullif(m.origin,''),m.id)
       WHERE m.session=? ORDER BY CASE WHEN p.thread=l.thread THEN 0 WHEN p.seq IS NOT NULL THEN 1 ELSE 2 END,p.seq,m.rowid`)
-      .all(session).map(({context_usage,cache_read,cache_write,prompt_context,...row})=>({...row,
+      .all(session);
+  }
+  textSnapshot(session:string) {
+    return this.transcript(session,true).map(({cache_read,cache_write,...row})=>({...row,
+      ...(typeof cache_read==='number'?{cache:{read:cache_read,write:Number(cache_write)}}:{})}));
+  }
+  // Retrieve exactly one sent part. Never re-open the original path or load
+  // other messages' images to display a historical attachment.
+  attachment(session:string,message:string,index:number) {
+    const row=this.db.prepare('SELECT parts FROM messages WHERE session=? AND id=?').get(session,message);
+    const part:ChatMessage['parts'][number]|undefined=row&&JSON.parse(String(row.parts))[index];
+    if(!part)throw new Problem(404,'missing');
+    if(part.type==='image'&&!part.data){
+      const image=this.db.prepare('SELECT payload FROM message_image_payloads WHERE message=? AND part=?').get(message,index);
+      if(!(image?.payload instanceof Uint8Array))throw new Problem(404,'missing');
+      return {...part,data:Buffer.from(image.payload).toString('base64')};
+    }
+    return part;
+  }
+  history(session: string, includePayloads = true, includePromptContext = false, original = false): HistoryMessage[] {
+    const log = original ? undefined : sessionLog(this, session)?.replay();
+    const readImage = includePayloads ? this.db.prepare('SELECT payload FROM message_image_payloads WHERE message=? AND part=?') : undefined;
+    return this.transcript(session).map(({context_usage,cache_read,cache_write,prompt_context,...row})=>({...row,
         text:log?.get(String(row.id)) ?? row.text,
         parts:(JSON.parse(String(row.parts)) as ChatMessage['parts']).map((part, index) => {
           if (!includePayloads) return {...part, data:''};
@@ -261,7 +287,10 @@ export class Store {
     const fork=this.db.prepare('SELECT parent,message FROM session_forks WHERE session=?').get(id) as SessionView['fork'];
     return {session,fork,messages:this.history(id,false),
       tasks:this.tasks(id),
-      edits:this.db.prepare('SELECT * FROM edits WHERE session=? ORDER BY rowid').all(id) as unknown as Edit[],
+      edits:this.db.prepare(`SELECT e.*,(SELECT i.value FROM json_each(s.context,'$.reviewIssues') i
+        WHERE json_extract(i.value,'$.path')=e.path LIMIT 1) AS warning FROM edits e
+        LEFT JOIN agent_steps s ON s.message=e.message AND e.status='pending' WHERE e.session=? ORDER BY e.rowid`)
+        .all(id).map(({warning,...edit})=>typeof warning==='string'?{...edit,reviewIssue:JSON.parse(warning)}:edit) as unknown as Edit[],
       plans:this.db.prepare('SELECT id,tasks,status FROM plans WHERE session=? ORDER BY rowid').all(id).map(r=>({...r,tasks:JSON.parse(String(r.tasks))})) as unknown as DraftPlan[],
       pluginCalls:pluginCalls(this,id),jobs:commandJobs(this,id),control:controls(this,id),agent:agentView(this,id),
       taskRuns:this.db.prepare(`SELECT r.*,
@@ -270,6 +299,7 @@ export class Store {
         FROM task_runs r JOIN messages m ON m.id=r.id WHERE m.session=? ORDER BY m.rowid`).all(id) as unknown as TaskRun[]};
   }
   message(m: ChatMessage, promptContext?: PromptContext) {
+    storedText(m.text,500_000);
     const hasImages = m.parts.some(part => part.type === 'image' && part.data);
     const project = hasImages ? this.db.prepare('SELECT project FROM sessions WHERE id=?').get(m.session)?.project : undefined;
     const binary = typeof project === 'string' && chosenRuntime(this, project, 'storage')?.component.images === 'binary';
@@ -313,13 +343,23 @@ export class Store {
   }
   addTask(session: string, text: string, done = false) {
     this.db.prepare('INSERT INTO tasks(id,session,text,done,position) VALUES(?,?,?,?,(SELECT coalesce(max(position),0)+1 FROM tasks WHERE session=?))')
-      .run(randomUUID(),session,nonempty(text,400),Number(done),session);
+      .run(randomUUID(),session,requiredText(text,400),Number(done),session);
   }
   usage(project?: string): UsageTotals {
-    const projectFilter=project?'JOIN sessions s ON s.id=m.session WHERE s.project=?':'';
-    return this.db.prepare(`SELECT coalesce(sum(input),0) AS input,coalesce(sum(output),0) AS output,coalesce(sum(cost),0) AS cost,
-      count(CASE WHEN role='assistant' THEN 1 END) AS turns, count(input) AS measured, count(output) AS outputMeasured, count(cost) AS priced
-      FROM (SELECT m.role,max(m.input) AS input,max(m.output) AS output,max(m.cost) AS cost FROM messages m ${projectFilter}
-        GROUP BY coalesce(m.origin,m.id))`).get(...(project?[project]:[])) as unknown as UsageTotals;
+    // Match the detailed report. A fork or a restored backup may contain
+    // copies of a reply, and only assistant messages represent model usage.
+    const row = this.db.prepare(`SELECT total(input) AS input,total(output) AS output,total(cost) AS cost,
+      count(*) AS turns,count(input) AS measured,count(output) AS outputMeasured,count(cost) AS priced,
+      total(cache_read) AS cacheRead,total(cache_write) AS cacheWrite,
+      total(input) FILTER (WHERE cache_read IS NOT NULL) AS cacheInput,count(cache_read) AS cacheTurns
+      FROM (SELECT max(m.input) AS input,max(m.output) AS output,max(m.cost) AS cost,
+          max(m.cache_read) AS cache_read,max(m.cache_write) AS cache_write
+        FROM messages m JOIN sessions s ON s.id=m.session WHERE m.role='assistant' ${project ? 'AND s.project=?' : ''}
+        GROUP BY coalesce(nullif(m.origin,''),m.id))`).get(...(project?[project]:[]));
+    const {cacheRead,cacheWrite,cacheInput,cacheTurns,...totals} = row as unknown as UsageTotals & {
+      cacheRead:number; cacheWrite:number; cacheInput:number; cacheTurns:number;
+    };
+    if (cacheTurns) totals.cache = {read:cacheRead,write:cacheWrite,input:cacheInput,turns:cacheTurns};
+    return totals;
   }
 }

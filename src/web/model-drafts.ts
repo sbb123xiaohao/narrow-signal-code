@@ -1,6 +1,7 @@
 import type { Provider } from '../shared/contracts.js';
 import type { UIProvider } from './state.js';
 
+export type ModelKeyOptions = {copyKeyFrom?: string; rememberKey?: boolean};
 export type ModelDraft = UIProvider & { copiedFrom?: string };
 
 export function newModelDraft(source?: UIProvider): ModelDraft {

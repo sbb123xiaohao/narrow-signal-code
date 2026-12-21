@@ -100,13 +100,36 @@ export function previewEditMerge(store: Store, root: string, session: string, id
 
 function checkRejection(root:string,edit:ReviewedFile,exactName=false) {
   // A pre-journal version or an external editor may already have written this proposal.
-  if(edit.before!==edit.after&&readSource(root,edit.path,true,exactName)===edit.after)
-    throw new Problem(409,'edit_already_on_disk',edit.path);
+  if(edit.before===edit.after)return;
+  let current;
+  try{current=readSource(root,edit.path,true,exactName);}
+  catch(error){
+    // This path now holds a directory, an oversized or non-text file, or
+    // has a file in place of a parent directory. It cannot be our proposal.
+    // Keep path and permission failures distinct from these known changes.
+    if(error instanceof Problem&&['file_missing','file_changed','file_large','not_text'].includes(error.code))return;
+    throw error;
+  }
+  if(current===edit.after)throw new Problem(409,'edit_already_on_disk',edit.path);
 }
 
 export function checkTaskEditRejection(root: string, edits: ReviewedFile[]) {
   const exact = new Set(caseRenames(edits).flatMap(pair => pair.map(edit => edit.path)));
   for (const edit of edits) checkRejection(root, edit, exact.has(edit.path));
+}
+
+// Explicit denials are final for this proposal, including changes produced
+// by a sandbox. Never leave an approvable card behind after a veto.
+export function applyAutomaticEdits(store:Store,root:string,session:string,message:string,ids:string[]) {
+  try {
+    return reviewEdits(store,root,session,{id:message,action:'apply',edits:ids},true,true);
+  } catch (error) {
+    if (error instanceof Problem && (error.code==='permission_denied'||error.code==='hook_denied')) {
+      const reject=store.db.prepare("UPDATE edits SET status='rejected' WHERE session=? AND message=? AND id=? AND status='pending'");
+      store.tx(()=>{for (const id of ids) reject.run(session,message,id);});
+    }
+    throw error;
+  }
 }
 
 export function reviewEdits(store: Store, root: string, session: string, body: Record<string, unknown>, batch: boolean, automatic = false) {

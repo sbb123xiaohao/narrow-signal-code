@@ -81,7 +81,7 @@ test('PermissionStore isolates cores, migrates legacy plugins, manages session g
     assert.equal(workPerms.revokeGrant(grant.id), true);
     assert.equal(workPerms.resolveToolPermission(target).decision, 'ask');
 
-    // Core isolation: daily core has no file-edit capability
+    // Daily has no file-edit capability
     const dailySnap = dailyPerms.snapshot(dailyProject);
     const editCap = dailySnap.capabilities.find((c) => c.id === 'file-edit');
     assert.equal(editCap?.status, 'disabled');

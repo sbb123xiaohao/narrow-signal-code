@@ -1,6 +1,7 @@
 import {err,lang,t} from './i18n.js';
 import {coreFromLocation} from '../shared/core-routing.js';
 import {activeDialog,focusDialog,showDialog} from './modal-focus.js';
+import {fitSelects} from './select-content.js';
 export const E=(v:unknown)=>String(v??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]!));
 const paths:Record<string,string>={
  play:'M7 4 20 12 7 20z',display:'M3 4h18v13H3zM8 21h8m-4-4v4',
@@ -105,11 +106,36 @@ function markdownBlock(text: string) {
   return title + '<p>' + lines.map(inlineMarkdown).join('<br>') + '</p>';
 }
 
-export function markdown(text:string){
-  const chunks = text.replace(/\r\n?/g, '\n').split(/^(?:```|~~~)[^\n]*\n([\s\S]*?)(?:^(?:```|~~~)[ \t]*$|(?![\s\S]))/gm);
-  return chunks.map((chunk, index) => index % 2
-    ? ' <pre><code>' + E(chunk.replace(/\n$/, '')) + '</code></pre>'
-    : chunk.split(/\n{2,}/).filter(block => block.trim()).map(markdownBlock).join('')).join('');
+export function markdown(text:string, copyable = true) {
+  const source = text.replace(/\r\n?/g,'\n');
+  const blocks: string[] = [];
+  const prose = (text:string) => {
+    for (const part of text.split(/\n{2,}/)) if (part.trim()) blocks.push(markdownBlock(part));
+  };
+  const code = (value:string, label:string) => {
+    const copy = copyable && value ? '<button class="code-copy" type="button">'+icon('copy',14)+E(t('copyCode'))+'</button>' : '';
+    blocks.push('<div class="code-block"><div class="code-toolbar"><span>'+E(label)+'</span>'+copy+
+      '</div><pre><code>'+E(value.replace(/\n$/,''))+'</code></pre></div>');
+  };
+  let start = 0, marker = '', language = '';
+  for (const line of source.matchAll(/^ {0,3}(\x60{3,}|~{3,})([^\n]*)/gm)) {
+    const [, fence, info] = line;
+    if (marker) {
+      if (fence[0] !== marker[0] || fence.length < marker.length || info.trim()) continue;
+      code(source.slice(start,line.index), language);
+      marker = '';
+    } else {
+      if (fence[0] === '\x60' && info.includes('\x60')) continue;
+      prose(source.slice(start,line.index));
+      marker = fence;
+      const id = info.trim().split(/\s+/,1)[0];
+      language = /^[a-z0-9_#+.-]{1,36}$/i.test(id) ? id : '';
+    }
+    start = line.index + line[0].length + 1;
+  }
+  if (marker) code(source.slice(start), language);
+  else prose(source.slice(start));
+  return blocks.join('');
 }
 const extMap:Record<string,string>={ts:'TypeScript',tsx:'TypeScript',js:'JavaScript',jsx:'JavaScript',mjs:'JavaScript',cjs:'JavaScript',md:'Markdown',mdx:'Markdown',json:'JSON',py:'Python',rs:'Rust',go:'Go',html:'HTML',css:'CSS',yml:'YAML',yaml:'YAML',java:'Java',c:'C',cpp:'C++',vue:'Vue',sh:'Shell',toml:'TOML'};
 export function fileType(name:string){return extMap[name.split('.').pop()!.toLowerCase()]||'File';}
@@ -145,8 +171,9 @@ export function dialog(body:string,wide=false,mount?:(content:HTMLElement)=>()=>
   const focusPluginTab=document.activeElement instanceof HTMLElement&&document.activeElement.matches('.plugin-tab');
   const pluginScroll=content.querySelector('.plugin-page-content')?.scrollTop??0;
   content.innerHTML=body;modal.classList.toggle('wide',wide);
-  disposeDialogContent=mount?.(content);
   const preferences=content.querySelector('.prefs');
+  if(preferences)fitSelects(preferences);
+  disposeDialogContent=mount?.(content);
   const plugin=content.querySelector<HTMLElement>('[data-plugin-page]');
   const page=preferences?.querySelector<HTMLElement>('.preftab.active')?.dataset.v||plugin?.dataset.pluginPage||'';
   modal.dataset.layout=preferences?'preferences':plugin?'plugins':'content';
@@ -172,12 +199,24 @@ export function dialog(body:string,wide=false,mount?:(content:HTMLElement)=>()=>
   const active=preferences?.querySelector<HTMLElement>('.preftab.active');
   if(nav&&active){
     nav.scrollLeft=navScroll.left;nav.scrollTop=navScroll.top;
-    const bounds=nav.getBoundingClientRect(),item=active.getBoundingClientRect();
-    const scaleX=nav.offsetWidth?bounds.width/nav.offsetWidth:1,scaleY=nav.offsetHeight?bounds.height/nav.offsetHeight:1;
-    if(item.left<bounds.left)nav.scrollLeft+=(item.left-bounds.left)/scaleX;
-    else if(item.right>bounds.right)nav.scrollLeft+=(item.right-bounds.right)/scaleX;
-    if(item.top<bounds.top)nav.scrollTop+=(item.top-bounds.top)/scaleY;
-    else if(item.bottom>bounds.bottom)nav.scrollTop+=(item.bottom-bounds.bottom)/scaleY;
+    // The same navigation switches from a vertical list to a horizontal strip.
+    // Keep its selection visible without scrolling the form or moving focus.
+    const revealTab=()=>{
+      const tab=nav.querySelector<HTMLElement>('.preftab:focus')??active;
+      if(!tab.offsetWidth || !nav.offsetWidth || !nav.offsetHeight)return;
+      const bounds=nav.getBoundingClientRect(),item=tab.getBoundingClientRect();
+      const scaleX=bounds.width/nav.offsetWidth,scaleY=bounds.height/nav.offsetHeight;
+      if(!scaleX||!scaleY)return;
+      if(item.left<bounds.left)nav.scrollLeft+=(item.left-bounds.left)/scaleX;
+      else if(item.right>bounds.right)nav.scrollLeft+=(item.right-bounds.right)/scaleX;
+      if(item.top<bounds.top)nav.scrollTop+=(item.top-bounds.top)/scaleY;
+      else if(item.bottom>bounds.bottom)nav.scrollTop+=(item.bottom-bounds.bottom)/scaleY;
+    };
+    revealTab();
+    const observer=new ResizeObserver(revealTab);
+    observer.observe(nav);
+    const dispose=disposeDialogContent;
+    disposeDialogContent=()=>{observer.disconnect();dispose?.();};
     if(focusTab)active.focus({preventScroll:true});
   }
   if(focusPluginTab)plugin?.querySelector<HTMLElement>('.plugin-tab[aria-current]')?.focus({preventScroll:true});

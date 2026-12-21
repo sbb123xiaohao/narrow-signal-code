@@ -5,10 +5,11 @@ import type { Provider, ReasoningEffort } from '../shared/contracts.js';
 import { err, t } from './i18n.js';
 import { getBoot } from './state.js';
 import { api, core, E, opts, toast } from './ui.js';
+import { fitSelects } from './select-content.js';
 
 const route = 'chatgpt-plan';
 
-async function fetchChatGptModels(account: string, target: typeof core, owner: AbortSignal) {
+export async function fetchChatGptModels(account: string, target: typeof core, owner: AbortSignal) {
   const timeout = AbortSignal.timeout(16_000);
   const signal = AbortSignal.any([owner, timeout]);
   try {
@@ -20,7 +21,7 @@ async function fetchChatGptModels(account: string, target: typeof core, owner: A
   }
 }
 
-function chatGptProvider(profiles: readonly Provider[], account: string, model: ChatGptModel): Provider {
+export function chatGptProvider(profiles: readonly Provider[], account: string, model: ChatGptModel): Provider {
   const saved=profiles.find(p=>p.kind==='chatgpt' && p.planAccount===account && p.model===model.slug);
   const profile:Provider = saved ? {...saved} :
     {id:crypto.randomUUID(),name:'ChatGPT',kind:'chatgpt',base:openAiApi,env:'',
@@ -95,6 +96,7 @@ export function mountChatGptPlan(content: HTMLElement, reload: () => Promise<voi
           <select id="plan-effort" ${busy||levels.length<2?'disabled':''}>
           ${opts(levels.map(level=>[level,t('effort_'+level)]),selectedEffort(draft))}</select></div>` : ''}
         <div class="actions">${action('use','chatGptUseModel',true)}</div>` : ''}`;
+    fitSelects(card!);
     const use = card!.querySelector<HTMLButtonElement>('[data-plan-action=use]');
     if (use && !selectedModel) use.disabled = true;
   }

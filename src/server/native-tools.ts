@@ -1,5 +1,7 @@
 import { createHash } from 'node:crypto';
 import { callsPerReplyLimit, Problem } from '../shared/contracts.js';
+import { isFileProposal } from './patches.js';
+import { workspaceToolSource } from '../shared/plugins.js';
 import type { describeTools } from './plugins.js';
 import { decodeObject, type Json } from './provider-response.js';
 
@@ -10,6 +12,17 @@ export interface NativeCall {
   id: string; name: string; plugin: string; tool: string; args: Json;
 }
 export interface NativeResult extends NativeCall { result: {id:string; status: string} }
+
+// The provider already pairs a native result by call ID. Local UUIDs for
+// project reads and edit review vary even when every file is identical.
+// Commands need theirs for log pagination. Keep third-party contracts and
+// the original in-memory receipts intact, including IDs inside result data.
+export function wireResult(call:NativeResult) {
+  const {result}=call;
+  if (!isFileProposal(call) && (call.plugin!==workspaceToolSource || 'toolExecutor' in result)) return result;
+  const {id,...data}=result;
+  return data;
+}
 
 export function nativeTools(tools: ReturnType<typeof describeTools>): NativeTool[] {
   return tools.map(item => {
@@ -33,6 +46,31 @@ export function wireTools(tools:NativeTool[],protocol:'chat'|'anthropic'|'respon
     if (protocol==='responses') return {type:'function',name,description,parameters,strict:false};
     return {type:'function',function:{name,description,parameters}};
   });
+}
+
+// Measure the wire representation, excluding internal routing metadata.
+// Keep every tool and validation rule together. Only the host's workspace
+// argument descriptions duplicate the project exploration instructions.
+export function fitNativeTools(tools:NativeTool[],protocol:Parameters<typeof wireTools>[1],limit:number) {
+  if (tools.length && tools.length<=128) {
+    const full=JSON.stringify(wireTools(tools,protocol));
+    if (Buffer.byteLength(full)<=limit) return {native:tools,wireSchemas:full};
+    if (tools.some(tool=>tool.plugin===workspaceToolSource)) {
+      const compact=tools.map(tool=>{
+        if (tool.plugin!==workspaceToolSource || !tool.workspace) return tool;
+        const params=tool.parameters as {properties:Record<string,{type:string;description?:string}>};
+        const properties=Object.fromEntries(Object.entries(params.properties).map(([key,{description,...rules}])=>[key,rules]));
+        return {...tool,parameters:{...params,properties}};
+      });
+      const wireSchemas=JSON.stringify(wireTools(compact,protocol));
+      if (Buffer.byteLength(wireSchemas)<=limit) return {native:compact,wireSchemas};
+      const brief=compact.map(tool=>tool.plugin===workspaceToolSource && tool.workspace
+        ? {...tool,description:'Project '+tool.workspace.replaceAll('-',' ')} : tool);
+      const minimal=JSON.stringify(wireTools(brief,protocol));
+      if (Buffer.byteLength(minimal)<=limit) return {native:brief,wireSchemas:minimal};
+    }
+  }
+  return {native:[],wireSchemas:''};
 }
 
 function invalid(): never { throw new Problem(502,'provider_format'); }
@@ -68,9 +106,35 @@ export class CallBuffer {
   }
   chat(calls: Json[], stream = false) {
     if (!Array.isArray(calls)) invalid();
+    if (!stream && calls.length && calls.length<this.slots.size) invalid();
+    const seen=new Set<number>();
     calls.forEach((call,i)=>{
       if (!call || (call.type && call.type!=='function')) invalid();
-      this.append(stream ? call.index : i,call.id,call.function?.name,call.function?.arguments);
+      const raw=call.function?.arguments;
+      if (!stream) {
+        const json=raw && typeof raw==='object' && !Array.isArray(raw) ? JSON.stringify(raw) : raw;
+        this.confirm(i,json,{name:call.function?.name,call_id:call.id});
+        return;
+      }
+      // A missing index can identify a single call, never a parallel batch.
+      const index=call.index ?? (calls.length===1 && this.slots.size<=1 ? this.slots.keys().next().value??0 : invalid());
+      if (seen.has(index)) invalid();
+      seen.add(index);
+      const item=this.slot(index);
+      const id=call.id??'', name=call.function?.name??'';
+      if (id && item.id && id!==item.id) invalid();
+      if (typeof name!=='string') invalid();
+      // Several local servers stream one parsed argument object. It must
+      // agree with earlier fragments and cannot be extended afterwards.
+      if (raw!==null && typeof raw==='object') {
+        if (Array.isArray(raw)) invalid();
+        this.confirm(index,JSON.stringify(raw),{name:name||item.name,call_id:id||item.id});
+        return;
+      }
+      // Several compatible servers repeat the full function identity on
+      // every delta. Still accept a function name split across frames.
+      const suffix=name.startsWith(item.name) ? name.slice(item.name.length) : name;
+      this.append(index,item.id?'':id,suffix,raw??'');
     });
   }
   complete(id:string, name:string, args:unknown, index=this.slots.size) {
@@ -112,7 +176,11 @@ export class CallBuffer {
     item.closed=true;
   }
   finish(protocol:'chat'|'anthropic'|'responses'|'adapter', end?:unknown, output?:Json[]): NativeCall[] {
+    if (protocol==='responses' && this.slots.size && output!==undefined && !Array.isArray(output)) invalid();
     if (protocol==='responses' && Array.isArray(output)) {
+      // Gateways may omit the final output list entirely. If supplied, it
+      // must still contain every streamed call at its original position.
+      for (const index of this.slots.keys()) if (output[index]?.type!=='function_call') invalid();
       output.forEach((call,i)=>{ if (call?.type==='function_call') this.confirm(i,call.arguments,call); });
     }
     if (this.slots.size && protocol==='chat' && end!=='tool_calls') invalid();

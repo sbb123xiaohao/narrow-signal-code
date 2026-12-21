@@ -27,6 +27,39 @@ async function sync(t, options={}) {
 }
 const dataPost=body=>({method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(body)});
 
+test('a conflicting live message identity rolls back the entire batch instead of acknowledging dropped text',async t=>{
+  const f=await sync(t), {token}=await f.register('messages@example.test');
+  const room={core:'work',id:randomUUID()};
+  await f.api('live/create',{...room,title:'Test'},token);
+  const entry={origin:randomUUID(),role:'user',text:'Original',created:Date.now()};
+  const send=messages=>f.request('live/exchange',{...room,after:0,messages},token);
+  assert.equal((await send([entry])).status,200);
+  assert.equal((await send([{...entry,created:entry.created+1}])).status,200);
+  for(const changed of [{text:'Different'},{role:'assistant'}]){
+    const res=await send([{...entry,origin:randomUUID()},{...entry,...changed}]);
+    assert.equal(res.status,409);
+    assert.equal((await res.json()).code,'live_conflict');
+  }
+  const {entries}=await (await send([])).json();
+  assert.deepEqual(entries.map(e=>e.message.text),['Original']);
+});
+
+test('sync never accepts a conversation name or message that cannot be round-tripped on the desktop',async t=>{
+  const f=await sync(t), {token}=await f.register('text@example.test');
+  const core='daily',id=randomUUID();
+  await f.api('live/create',{core,id,title:'Original 🌱'},token);
+  for(const text of ['start\0missing','bad\udfff']){
+    const name=await f.request('live/create',{core,id:randomUUID(),title:text},token);
+    assert.equal(name.status,400);
+    const message={origin:randomUUID(),role:'user',text,created:1};
+    const res=await f.request('live/exchange',{core,id,after:0,messages:[message]},token);
+    assert.equal(res.status,400);
+    assert.equal((await f.request('mobile/send',{core,id,text,request:randomUUID()},token)).status,400);
+  }
+  assert.equal((await f.api('live/info',{core,id},token)).thread.count,0);
+  assert.equal((await f.api('live/list',{core},token)).threads.length,1);
+});
+
 test('mobile sessions sync by core and approved accounts can generate a daily reply once per request',async t=>{
   const f=await sync(t), owner=await f.register('mobile@example.test'), other=await f.register('other@example.test');
   let runs=0;

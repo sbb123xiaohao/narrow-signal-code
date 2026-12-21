@@ -2,8 +2,8 @@
   "format": "nuvora-plugin-v2",
   "id": "agent-excerpts",
   "name": "Source excerpts · 原文摘录",
-  "version": "1.0.0",
-  "description": "导览仅显示所选行附近的原文。压缩时优先保留目标与约束。Show the selected line and retain goals and constraints.",
+  "version": "1.0.4",
+  "description": "替换语言导航时仅显示所选行附近原文，停用内置单文件定位和跨文件原文提示。保留宿主批量编辑和逐文件审阅。压缩优先保留目标与约束。Replaces navigation and built-in source hints. Preserves goals and constraints.",
   "modes": [
     "plan",
     "build"

@@ -4,7 +4,7 @@ import { isGesture, petGestures, petStates, type PetGesture } from '../shared/pe
 import { petActivity, petFrequency } from '../shared/pet-activity.js';
 import { configureAvatar } from './pet-avatar.js';
 import { t } from './i18n.js';
-import { btn, core, dialog, E, projectId, titlebar } from './ui.js';
+import { btn, dialog, E, titlebar } from './ui.js';
 
 const companionName = () => appearanceProfile()?.pet?.name?.trim() || t('workspacePet');
 const actions = { hello:'petHello', stretch:'petStretch', rest:'petRest' } as const;
@@ -13,6 +13,13 @@ const labels = { idle:'petIdle', thinking:'petThinking', done:'petDone', error:'
 const replies = {pat:'petPatReply', stroke:'petStrokeReply', hold:'petHoldReply'};
 const previewGroups = [petStates.slice(0, 4), petStates.slice(4), petGestures];
 const player = petActivity(() => { void syncDesktopCompanion().catch(() => {}); });
+let floating = false;
+
+export function floatingPetChanged(visible: boolean) {
+  if (floating === visible) return;
+  floating = visible;
+  void syncDesktopCompanion().catch(() => {});
+}
 
 export function companionButton() {
   const name = E(companionName());
@@ -108,8 +115,8 @@ export async function syncDesktopCompanion() {
   const media = asset('pet'), image = media?.blob;
   const motion = motionAllowed() && profile?.motion !== 'still';
   const frequency = motion ? petFrequency(pref('petFrequency')) : 'off';
-  const source = JSON.stringify([core, projectId, profile, media?.url]);
-  player.configure(profile ?? {}, source, publish || pref('pet') === 'on' ? frequency : 'off');
+  const source = JSON.stringify([profile, media?.url]);
+  player.configure(profile ?? {}, source, floating || pref('pet') === 'on' ? frequency : 'off');
   updateDialog();
   const appearance: DesktopPetAppearance = {
     name: companionName(), chat: t('chatWithPet'), hide: t('desktopPetHide'), quit: t('desktopPetQuit'),

@@ -1,3 +1,4 @@
+import { viewPreferences } from '../web/view-preferences.js';
 import { createSignal } from 'solid-js';
 import { changeShortcuts, effectiveShortcut, readShortcutOverrides } from '../shared/shortcuts.js';
 import type { DesktopShortcutProfile, ShortcutChange, ShortcutChangeResult, ShortcutId, ShortcutPlatform } from '../shared/shortcuts.js';
@@ -8,7 +9,7 @@ const browserPlatform = /^Mac/i.test(navigator.platform) ? 'mac' : 'other';
 
 function browserOverrides() {
   try {
-    return readShortcutOverrides(JSON.parse(localStorage.getItem(storageKey) ?? '{}'), browserPlatform);
+    return readShortcutOverrides(JSON.parse(viewPreferences.getItem(storageKey) ?? '{}'), browserPlatform);
   } catch {
     return {};
   }
@@ -38,7 +39,7 @@ async function change(value: ShortcutChange): Promise<ShortcutChangeResult> {
     ? await api<ShortcutChangeResult>('desktop/shortcuts', value)
     : changeShortcuts(browserOverrides(), value, platform());
   if (result.ok) {
-    if (!desktop) localStorage.setItem(storageKey, JSON.stringify(result.overrides));
+    if (!desktop) viewPreferences.setItem(storageKey, JSON.stringify(result.overrides));
     setOverrides(result.overrides);
   }
   return result;

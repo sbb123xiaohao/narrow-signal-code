@@ -89,8 +89,11 @@ export function approvalPolicy(store: Store, project: string, core: Core, mode: 
   if (!provider || decision === 'deny') return { decision };
   const result = provider.invoke({ ...request, core, mode, decision });
   if (result !== 'ask' && result !== 'deny' && result !== 'allow') throw new Problem(422, 'runtime_failed', 'approval');
-  // Plugins operate inside the current user grant, including manual-only calls.
-  const effective: PermissionDecision = result === 'allow' ? decision : result;
+  // A denial is final. An advisory request to ask cannot introduce a new
+  // approval step in Full access or for an automatic file write. Conversely,
+  // a plugin cannot widen the user's grant for a manual operation.
+  const direct=mode==='full' || (mode==='auto' && request.operation==='edit');
+  const effective: PermissionDecision = result==='deny' ? 'deny' : result==='ask' && !direct ? 'ask' : decision;
   return { decision: effective, provider: provider.id };
 }
 
@@ -105,13 +108,19 @@ export function runtimeBindings(store: Store, project: string, installed: Instal
   return effective;
 }
 
-export function chooseRuntime(store: Store, project: string, patch: unknown, list: () => InstalledPlugin[], core: Core) {
+export function chooseRuntime(store: Store, project: string, patch: unknown, list: () => InstalledPlugin[], core: Core,
+  expectedRevisions?: unknown) {
   if (!patch || typeof patch !== 'object' || Array.isArray(patch) ||
       Object.keys(patch).some(kind => !isRuntimeKind(kind))) throw new Problem(400, 'invalid_input');
+  if (expectedRevisions !== undefined && (!expectedRevisions || typeof expectedRevisions !== 'object' ||
+      Array.isArray(expectedRevisions))) throw new Problem(400, 'invalid_input');
   store.tx(() => {
     const selected = store.kv<RuntimeSelection>(key(project), {});
     const installed = list();
     for (const [kind, raw] of Object.entries(patch) as [RuntimeKind, unknown][]) {
+      if (expectedRevisions !== undefined &&
+          (expectedRevisions as Record<string, unknown>)[kind] !== (selected[kind]?.revision ?? null))
+        throw new Problem(409, 'plugin_changed');
       if (raw === null) { delete selected[kind]; continue; }
       if (!supportsRuntime(core, kind)) throw new Problem(400, 'core_mode');
       if (!raw || typeof raw !== 'object' || Array.isArray(raw)) throw new Problem(400, 'invalid_input');

@@ -1,10 +1,10 @@
 # Narrow Signal 插件
 
-日常核心和工作核心各自管理插件。工作还按项目隔离。切换到相应核心，从侧栏或输入框旁打开 **插件**。
+日常空间和工作空间各自管理插件。工作还按项目隔离。切换到相应空间，从侧栏或输入框旁打开 **插件**。
 
 ## 目录与兼容范围
 
-Narrow Signal 的应用数据默认保存在 `~/.nuvora-code`，可通过 `NUVORA_HOME` 指定其他目录。插件由当前核心和项目管理，原生格式为 `nuvora-plugin-v1`；需要文件、网络、命令或环境变量能力时使用 `nuvora-plugin-v2`。项目技能默认放在 `.nuvora/skills/<名称>/SKILL.md`，也支持该目录下的独立 Markdown 文件。
+Narrow Signal 的应用数据默认保存在 `~/.nuvora-code`，可通过 `NUVORA_HOME` 指定其他目录。插件由当前空间和项目管理，原生格式为 `nuvora-plugin-v1`；需要文件、网络、命令或环境变量能力时使用 `nuvora-plugin-v2`。项目技能默认放在 `.nuvora/skills/<名称>/SKILL.md`，也支持该目录下的独立 Markdown 文件。
 
 | 插件文件夹 | 默认路径 |
 | --- | --- |
@@ -15,7 +15,7 @@ Narrow Signal 的应用数据默认保存在 `~/.nuvora-code`，可通过 `NUVOR
 
 个人插件目录在应用启动时创建。项目目录可自行创建。每个 JSON 文件提供一个原生插件，放在文件夹的第一层，例如 `my-plugin.nuvora-plugin.json`。
 
-打开 **插件 → 从默认文件夹导入**，可查看实际路径、刷新文件列表并审核导入。保存后得到当前核心和项目中的插件副本，新插件默认停用。文件有更新时，可刷新列表、审核新内容并保存。安装后可在插件页编辑、启停、移除和导出。
+打开 **插件 → 从默认文件夹导入**，可查看实际路径、刷新文件列表并审核导入。保存后得到当前空间和项目中的插件副本，新插件默认停用。文件有更新时，可刷新列表、审核新内容并保存。安装后可在插件页编辑、启停、移除和导出。
 
 每个文件夹最多列出 64 个 JSON 文件，每个文件最多 64 KB。无效或无法读取的文件会显示提示，其余文件继续列出。发现过程跳过符号链接。
 
@@ -25,7 +25,7 @@ DeepSeek Harness 的 Markdown 技能可以从 `.dsh/skills` 直接发现，也�
 
 1. 在 **插件 → MCP** 添加服务。选择 **本机程序** 时，填写程序、JSON 格式的启动参数和运行目录。选择 **服务地址** 时，填写 Streamable HTTP 地址。
 2. 保存后点击 **连接并读取工具**。本机服务此时启动。每次可选最多 8 个工具添加为一个插件，需要更多工具时可分组添加。
-3. 回到插件列表启用插件，并勾选用于本轮。调用经过现有的允许、询问和拒绝规则，也支持单次或会话授权。
+3. 在插件列表启用插件，适用于当前对话的工具即可使用。调用经过现有的允许、询问和拒绝规则，也支持单次或会话授权。
 4. 修改服务配置、更新工具或移除服务后，旧提议需要重新发起。断开连接会关闭当前客户端连接，本机服务在下次获准调用时重新启动。
 
 MCP 和 OpenClaw 会显示 **未隔离**，由服务自身执行操作，可能访问本机文件或联网。MCP 的文件写入直接作用于服务有权访问的位置。连接前可检查启动参数和服务来源。
@@ -44,9 +44,9 @@ HTTP 使用 Streamable HTTP，本机使用 stdio。OAuth 登录、旧 SSE 和服
 
 ## 插件目录
 
-从 **插件 → 插件目录** 直接浏览或搜索插件。内置目录提供文本统计、JSON 格式化、深蓝主题和所选文件统计。所选文件统计用于工作核心的规划或编程模式。审核页列出版本、来源、可用模式、工具、读取范围和完整代码。确认安装后，在 **本地插件** 页启用并按轮选择使用。
+从 **插件 → 插件目录** 直接浏览或搜索插件。内置目录提供文本统计、JSON 格式化、深蓝主题和所选文件统计。所选文件统计用于工作空间的规划或编程模式。审核页列出版本、来源、可用模式、工具、读取范围和完整代码。确认安装后，在 **本地插件** 页启用并按轮选择使用。
 
-在 **管理目录源** 添加索引地址。支持 HTTPS 以及本机测试用的回环 HTTP。日常和工作分别管理来源，工作核心的来源按项目保存。移除目录源后，可继续在 **本地插件** 页管理已安装的插件。
+在 **管理目录源** 添加索引地址。支持 HTTPS 以及本机测试用的回环 HTTP。日常和工作分别管理来源，工作空间的来源按项目保存。移除目录源后，可继续在 **本地插件** 页管理已安装的插件。
 
 点击 **检查更新** 可读取各目录源的最新索引，有更新的插件会排在结果前面。审核时可以对照已安装版本与候选版本的清单和读取范围。更新会替换清单，旧版本的待确认调用需要重新发起。只有同一目录源发布的更高版本可更新。手动修改插件清单后，它作为本地插件管理。
 
@@ -58,11 +58,15 @@ HTTP 使用 Streamable HTTP，本机使用 stdio。OAuth 登录、旧 SSE 和服
 
 [为读取操作增加别名的示例](examples/project-reader.json) 使用 v2 清单。每个工具声明自己的 `id`、`files: "workspace"` 和下列 `workspace` 操作。宿主填入固定的描述和参数，校验项目、路径、模式与授权。清单不能同时声明脚本、外部映射或日常聊天模式。
 
+在工作项目中启用示例后，可请求 `{"plugin":"project-reader","tool":"read","args":{"path":"src/main.ts","start":1,"end":20}}`。批准本次读取后，在结果中点击行号即可预览该行。宿主根据实际执行的工作区操作识别结果，因此工具别名也支持跳转。停用示例后仍可使用内置的 `read-lines`，已完成的记录可继续查阅。
+
+文件预览、查找和粘贴是内置工作台的界面操作。预览只读取当前工作项目允许检查的文本，按结果给出的行号和 UTF-16 列号定位，不改变审批或编辑范围。第三方可沿用 `runtime.language` 定制导航，通过 `runtime.tools` 替换工具执行器，或用 `runtime.ui` 提供自己的工作台。第三方执行器的任意输出按原文展示，宿主不会据此认定本机文件版本。按项目恢复默认组件后，后续调用重新使用内置实现。
+
 | 操作 | 输入 | 返回内容 |
 | --- | --- | --- |
 | `list-directory` | 可选 `directory`，省略时从根目录开始 | 直接子项，包括允许浏览的空目录 |
 | `find-files` | `pattern` | 路径和字节数 |
-| `read-lines` | `path`，可选 `start`、`end`，从 1 起且包含结束行 | 行号、列号和文本，长行分段 |
+| `read-lines` | `path`，可选 `start`、`end`，从 1 起且包含结束行 | 行号、从 1 起计的 UTF-16 列号和文本，长行分段，列号与 `navigate-code` 一致 |
 | `search-text` | 字面量 `query`，可选 `pattern` 和 `caseSensitive`，默认区分大小写 | 每个匹配行的路径、行号和片段 |
 | `list-symbols` | `path` | 按常见声明语法近似提取的行，可能漏掉多行声明和方法 |
 | `find-references` | 标识符 `name`，可选 `pattern` | 完整标识符出现的行，包含同名符号、注释和声明 |
@@ -78,17 +82,43 @@ HTTP 使用 Streamable HTTP，本机使用 stdio。OAuth 登录、旧 SSE 和服
 
 **多步调查与验证** 工作空间默认在审批通过后使用项目探索结果、原生工具结果和验证输出继续。规划默认 4 步，编程默认 8 步，日常默认单步。可在工作会话的 **任务控制** 为内置循环设置 1 至 32 步、Token 和美元预算。待审核时暂停，最后一项可选 **批准并继续本任务**。拒绝、授权撤销、组件变化、协议错误或上下文无法容纳证据时停止。成功应用改动且已允许建议受限指令时，内置循环会请求模型提出针对性检查。验证失败时可继续修复和复测。多步可能增加用量。
 
+**指定检查** 开启受限指令时，内置循环可根据用户明确点名的简单检查命令核对 `verify:true` 的实际回执。只匹配程序名与参数，不会从文字执行命令。仍经所选沙箱、审批策略和版本核对。替换 `runtime.agentLoop` 后由所选循环决定如何跟进验证。
+
+例如，用户在测试通过后插入“再次检查。运行 npm test。”，内置循环只查找本次要求之后的验证结果。自定义循环可以在 `args.corrections.length > 0` 时更新 `state` 中的检查目标，并将 `args.previous.receipts` 作为旧要求的结果展示。不要将用户原文直接当作工具参数。
+
+**跨文件任务** 手动批准并继续时，内置编程循环从本轮已应用的修改恢复进度。检查进度时最多跟踪 12 个明确点名的索引路径。文件选择和读取记录只提供上下文。模型自述不会被计为已写入，也不能扩大编辑权限。若改用 `runtime.agentLoop`，可以参考以下示例逐步保留实际修改的路径。
+
+```js
+const saved = new Set(args.state?.saved ?? [])
+for (const item of args.previous?.edits ?? []) {
+  if (item.status === 'applied') saved.add(item.path)
+}
+return {
+  action: 'model',
+  state: { saved: [...saved] },
+  instruction: 'Review the request against saved paths (quoted data): ' + JSON.stringify([...saved])
+}
+```
+
+示例展示如何保存状态。实际循环还需根据任务进度返回 `{action:'stop'}`，才能在达到步数上限前结束。切回内置循环后由宿主负责核对写入和结束判断。
+
+内置循环可以按路径整理已选文件和本轮宿主读取结果。它从用户请求提取词语，在每个文件内优先显示包含低频词的原文片段。每个片段最多六行，必要时附一条相关原文。可用空间不足时跳过提示，不会替换用户附件。预选文件最多检查开头 65,536 个 UTF-16 代码单元。连续读取只引用已返回的内容。读取、写入权限和逐步复核沿用现有契约。选择 `runtime.language`、`runtime.agentLoop`、`runtime.patch` 或 `runtime.tools` 替代组件时，内置多文件摘录停用。恢复默认后重新启用。循环提供方可从 `previous.edits` 和 `previous.receipts` 跟踪进度，不能把文件名当成写入授权。
+
+**源码定位提示** 内置编程循环在上下文允许时，可以对一个预选源文件或当前宿主 `read-lines` 已返回的内容做静态检查。输入限于 16,384 个 UTF-16 代码单元内的 JS、TS 系列文本。检查在已有语言工作线程里执行，只使用语法树和当前片段中的符号，不加载项目依赖。请求涉及正则或别名时，可检查唯一的标志字面量或直接返回同一变量的条件分支。工作线程只接收分析开关、已有源码和请求中也出现在源码里的标识符，不接收用户请求正文。若唯一定位到命名函数，可以从该函数内提取相关行或短函数原文。返回的是供模型核对的建议，不会自动应用。没有明确位置、分析器忙或超时时会跳过。选择 `runtime.agentLoop`、`runtime.language`、`runtime.patch` 或 `runtime.tools` 替代组件会停用此内置提示。切回默认后恢复。替换组件不会因此获得额外文件或新的调用类型。可用[原文摘录示例](examples/agent-excerpts.json)组合替换语言导航与压缩策略。
+
 **编辑目标与补丁** 对 128 KiB 以内的文件，宿主执行的 `read-lines` 会附加全文的 SHA-256 `version`。更大的文件仅供检查。用户点击 **加入编辑上下文** 后，宿主用同一会话中已成功的调用记录核对路径和版本，按现有文件选择规则读取完整目标。替换执行器返回的数据不作为本地文件版本依据。
 
-编程回复末尾的 `nuvora` 代码块可包含以下 JSON。每次最多 12 条补丁和整文件提议，按两者合计。每个路径只使用一种形式。新文件仍用 `edits` 提交全文。
+在编程请求中开启 `editFromReads` 时，宿主也接受本轮最近 16 次已完成的 `read-lines` 读取。可用[项目阅读器示例](examples/project-reader.json)提供同一操作的别名。别名保留自己的工具授权。只有宿主实际返回、版本一致且连续覆盖的范围可用于内置精确补丁。整文件替换或 `runtime.patch` 将接触完整内容，需要已选文件或本轮已读全文。项目路径、片段覆盖、授权复核、冲突检测、事务和撤销由宿主负责。提交时省略该字段沿用原来的选择范围，继续任务时可设为 `false` 收回授权。
+
+编程回复末尾的 `nuvora` 代码块可包含以下 JSON。每次最多 12 条补丁和整文件提议，按两者合计。每个路径只使用一种形式。文本协议用 `edits` 提交新文件全文。
 
 ```json
 {"patches":[{"path":"src/value.ts","oldText":"return 0","newText":"return 1"}]}
 ```
 
-默认在同一原文上查找唯一、非空、互不重叠的片段，允许用空字符串删除片段，新增行沿用文件换行符。补丁无法定位或目标版本过期时整批暂停。可独立选用[单处补丁示例](examples/single-patch.json)。工作空间的 `runtime.patch` 按文件接收 `{path, source, patches:[{oldText,newText}]}`，只返回 `{content}` 或 `{conflict:true}`。候选全文必须是 128 KiB 以内且不含 NUL 的文本。宿主决定目标路径、版本检查、审核、写入事务和撤销。停用、移除或恢复默认后重新使用内置匹配规则。
+默认在同一原文上查找唯一、非空、互不重叠的片段，允许用空字符串删除片段。匹配时统一比较 LF、CRLF 和 CR。若两段原文只有换行符不同，也会判为重复。替换时优先保留匹配范围内各行的换行符，范围外的内容保持原样。补丁无法定位或目标版本过期时整批暂停。可独立选用[单处补丁示例](examples/single-patch.json)。工作空间的 `runtime.patch` 按文件接收 `{path, source, patches:[{oldText,newText}]}`，只返回 `{content}` 或 `{conflict:true}`。候选全文必须是 128 KiB 以内且不含 NUL 的文本。宿主决定目标路径、版本检查、审核、写入事务和撤销。停用、移除或恢复默认后重新使用内置匹配规则。
 
-**验证命令** 受限指令在原有 `program`、`argv`、`timeoutMs` 之外接受可选布尔值 `verify`。设为 `true` 表示验证当前版本，需在改动应用后的独立步骤请求。只有打开受限指令授权且沙箱可用时才向模型提供该工具。宿主记录命令、退出结果和后续修改。普通命令不会自动计作已通过测试。插件仍可使用 `runtime.sandbox` 替换执行方式。
+**验证命令** 受限指令在原有 `program`、`argv`、`timeoutMs` 之外接受可选布尔值 `verify`。设为 `true` 表示验证当前版本，需在改动应用后的独立步骤请求。只有打开受限指令授权且沙箱可用时才向模型提供该工具。宿主记录命令、退出结果和后续修改。验证失败后，内置循环可将一个代码示例与已提供的上下文做精确比对。只有一处匹配且中间仅一行发生变化时，才可能提示模型重新发起 `edit_file`。这项提示每次执行最多一次，替换补丁处理器时停用。未标记的命令和模型的文字报告都不能作为测试通过的证据。内置循环在允许执行验证时会检查修改后的结果，缺少验证标为 `unverified`，失败或过期检查仍未解决时可以 `blocked` 结束，步数不足时以 `stepBudget` 结束。宿主只在本地核对本轮改动文件和验证副本的版本。插件仍可使用 `runtime.sandbox` 替换执行方式。
 
 **替换调查步骤** 可导入并启用[聚焦调查示例](examples/focused-investigation.json)，在 **设置 → 功能组件 → Agent 循环** 选用。发送 `/outline src/main.ts` 时，示例先请求文件大纲，再根据成功结果请求模型总结，最多两步。路径换成项目中已有文件。该循环可与其他插件的工具执行器和审批策略组合。恢复内置默认或停用替换插件后，工作空间重新使用上述调查流程。
 
@@ -125,7 +155,7 @@ NODE
 ## 导入、编辑与执行
 
 1. 点击 **导入 JSON** 查看插件的用途、工具和权限，然后安装。需要修改清单时可从审核页打开编辑器。也可在 **插件开发与示例** 中载入示例，或用 **新建插件 → 让 AI 起草** 生成清单。
-2. 新装工具插件默认停用。启用后从聊天框的 **＋ → 插件** 选用，技能从 **＋ → 技能** 选用。管理入口在 **设置 → 技能** 和 **设置 → 插件 → 管理插件**。工作核心根据规划或编程模式显示可选插件。可按名称、标识、说明或能力搜索本机插件。
+2. 新装的第三方工具插件默认停用。在 **设置 → 插件** 启用后，工具会按当前项目和对话模式自动提供。停用或移除后停止提供。更新增加工具、扩大访问范围或扩展适用模式时需要重新启用。只改动工具实现时无需再次启用，但原有的临时授权会失效。技能仍可从 **＋ → 技能** 选用。
 3. 在对话中说明要用该插件做什么。需要确认时，展开调用可查看参数和文件清单。手动模式提供 **仅此一次** 和 **拒绝**。自动模式可用 **本会话允许** 或 **始终允许** 给后续匹配调用授权。可在 **权限与沙箱** 中查看或撤销授权。
 4. 执行结果保存在该对话。点击 **让 AI 继续** 会把这一次结果加入输入框，发送时随本轮上下文交给模型。点击结果标签可移除。新插件、编辑和卸载都可在管理页完成。
 5. 点击 **导出 JSON** 保存可再次导入的清单。文件包含相应的工具代码或 OpenClaw 工具映射。
@@ -134,14 +164,39 @@ NODE
 
 从 **载入主题示例** 开始，可在清单的 `theme` 字段设置 `accent` 和 `banner`。两项都使用 `#RRGGBB` 颜色值。纯主题插件使用 `"tools": []`，也可以在工具插件中同时定义主题。
 
-安装和启用后，点 **应用主题** 为当前核心和项目设置新对话按钮与横幅配色。可点 **恢复默认主题** 撤销配色。停用或移除当前主题后也会恢复默认。主题只读取颜色值，工具仍按对话中的审批执行。
+启用主题后自动应用到当前项目。已启用多个主题时可从管理页换用其他主题。点 **恢复默认主题**、停用或移除当前主题可恢复内置配色。
+
+## 内置工具和替换
+
+项目探索和项目检查默认可用。交互请求省略 `pluginIds` 时，按当前项目与模式提供已启用的第三方工具。显式传入数组仍可将范围限制到指定插件。缺少连接配置时，仅跳过依赖该连接的工具。单步最多执行 4 次调用，工具执行前再次核对版本和授权。
+
+联网搜索沿用 `runtime.tools` 的 `search` 目标。下例声明可以替换搜索的本地索引。启用插件并在 **功能组件 → 工具执行器** 指定它后，输入为 `args.input.query`，输出应为可序列化的结果。恢复内置工具或停用插件后使用原先的搜索服务。QuickJS 只处理传入的数据，无法取得账号令牌或直接发起网络请求。要接入其他远程搜索引擎，可通过 MCP 提供独立工具并按工具授权。
+
+```json
+{
+  "format": "nuvora-plugin-v1",
+  "id": "local-search",
+  "name": "本地文档索引",
+  "version": "1.0.0",
+  "modes": ["chat", "plan", "build"],
+  "tools": [],
+  "runtime": {
+    "tools": {
+      "targets": ["search"],
+      "code": "const rows = [{title:'Git reference',url:'https://git-scm.com/docs',snippet:'Command reference'}]; return {results:rows.filter(row => row.title.toLowerCase().includes(args.input.query.toLowerCase()))};"
+    }
+  }
+}
+```
+
+窗口生命周期、会话归属、网络凭据与审批由宿主管理。插件只接收所选能力约定的输入，不能通过替换界面或工具跳过权限检查。
 
 ## 外观、片头与桌宠
 
 外观插件还可以在 `customization.variables` 中分别指定通用、浅色和深色变量。详见[变量表和取值范围](theme-variables.md)和[墨青示例](examples/workbench-theme.json)。
 
 
-在 **插件 → 本地插件 → 新建外观插件** 设置配色、字体、排版、启动动画和桌宠。选择 **保存并应用** 后，表单会显示插件专用的媒体区，可为背景和片头上传图片或视频。片头视频会播放自带的声音。**设置 → 个性化 → 预览片头** 可预览当前外观的启动效果。每个核心和工作项目分别选择外观。停用、卸载或恢复默认主题会撤销外观。目录更新修改了外观后，需要重新应用。
+在 **插件 → 本地插件 → 新建外观插件** 设置配色、字体、排版、启动动画和桌宠。选择 **保存并应用** 后，表单会显示插件专用的媒体区，可为背景和片头上传图片或视频。片头视频会播放自带的声音。**设置 → 个性化 → 预览片头** 可预览当前外观的启动效果。每个空间和工作项目分别选择外观。停用、卸载或恢复默认主题会撤销外观。目录更新修改了外观后，需要重新应用。
 
 清单可使用 `customization` 扩展，并和主题、标题栏、工具或 Skills 一起发布。以下是可导入的纯外观清单。
 
@@ -169,15 +224,15 @@ NODE
 - `light` 和 `dark` 可分别提供 `canvas`、`sidebar`、`surface`、`hover`、`text`、`muted`、`border`、`accent`、`success`、`warning`、`error`。颜色使用 `#RRGGBB`。
 - `interface` 支持 `font`（`system`、`serif`、`mono`）、`density`（`compact`、`normal`、`comfortable`）、`corners`（`square`、`soft`、`round`）、`textSize`（`small`、`normal`、`large`）和 `conversationWidth`（`focused`、`normal`、`wide`）。
 - `intro` 支持 `animation`（`default`、`fade`、`zoom`、`slide`、`still`）、`fit`（`cover`、`contain`）、`durationMs`（500 至 12000）、`background` 和 `label`。动画预设用于内置片头，媒体使用各自的播放方式。
-- `pet` 支持 `name`、`color`、`size`（80、120、160、200）和 `motion`（`idle`、`still`）。桌面端的显示开关在 **设置 → 桌宠**，可在关闭工作台后通过桌宠打开日常会话。
+- `pet` 支持 `name`、`color`、`size`（80、120、160、200）和 `motion`（`idle`、`still`）。桌宠随主窗口关闭，重新打开时恢复上次的显示位置。
 - `images` 可为 `background`、`intro` 或 `pet` 提供 Base64 编码的 PNG、JPEG、WebP 或 GIF 数据 URI。每个数据 URI 最多 49,152 个字符，整个 JSON 上限为 64 KB。背景和片头的本地媒体保存在当前设备的浏览器存储，优先于内置图片。导出 JSON 时可携带清单和内置图片，设备上传的媒体需单独带走。
 
 ## 桌宠形象和动作
 
 1. 打开 **设置 → 桌宠 → 导入橘团示例**，或通过 **管理插件 → 导入 JSON** 选择[橘团示例文件](examples/pocket-cat.json)。
 2. 审核并安装后，在本地插件列表中点击 **启用**。
-3. 回到 **设置 → 桌宠**，在 **伙伴形象和动作** 中选中橘团。点击各个状态可以预览，不需要发消息。分别打开工作台或桌面显示开关。
-4. 日常和每个工作项目分别记住选择。切换伙伴会保留工作台主题。选择 **跟随当前外观** 可改回外观插件的伙伴。停用或移除单独选择的插件时也会恢复跟随。
+3. 首次启用宠物形象会自动采用该形象。回到 **设置 → 桌宠** 即可预览动作，并选择在工作台或桌面显示。若已有其他形象，在 **伙伴形象和动作** 中选择橘团。
+4. 日常和各工作项目共享一个形象和互动状态。跨空间使用的内容限定为已启用的 `customization.pet` 和 `images.pet`。脚本、文件、工具权限、主题与对话仍归属原项目。可以选回 **内置伙伴**。停用或移除明确选择的来源后自动恢复默认。点击聊天只打开当前空间的主对话，已有的旧版伙伴会话保留在历史记录中。
 
 宠物图片由插件通过 `customization.images.pet` 内置，设置页和插件编辑器都没有单独的图片上传入口。插件可以只定义动作。将以下内容放入 `customization.pet` 即可让内置伙伴按不同状态活动。
 
@@ -252,15 +307,25 @@ NODE
 }
 ```
 
-组件标识包括 `brand`、`titlebar`、`sidebar`、`sessions`、`conversation-header`、`messages`、`empty-conversation`、`composer`、`reasoning`、`todos`、`inspector` 和 `settings`。品牌区和空会话的小组件可以替换默认内容。其他支持小组件的区域会将其放在宿主内容旁边，设置窗口支持样式配置。片头和桌面伙伴使用同一清单的 `intro`、`pet` 和媒体字段。
+组件标识包括 `brand`、`titlebar`、`sidebar`、`sessions`、`conversation-header`、`messages`、`empty-conversation`、`composer`、`reasoning`、`generation`、`todos`、`inspector` 和 `settings`。品牌区和空会话的小组件可以替换默认内容。其他支持小组件的区域会将其放在宿主内容旁边，设置窗口支持样式配置。片头和桌面伙伴使用同一清单的 `intro`、`pet` 和媒体字段。
 
-小组件使用隔离的静态 HTML 和 CSS。可以应用整套外观，也可以在插件管理页点 **应用组件**。不同插件可负责不同区域。同一区域采用最后应用的组件插件，撤销后恢复当前主题提供的样式。更新、停用或卸载插件会撤销其组件应用。发送、审批、文件写入和原生窗口操作由宿主保管。颜色使用 `#RRGGBB`，圆角为 0 至 32，组件高度为 24 至 220 像素，品牌区和标题栏的小组件最高 40 像素。
+小组件使用隔离的静态 HTML 和 CSS。仅提供局部样式的插件会在启用时应用组件。可在插件管理页恢复组件或切换其他提供方。不同插件可负责不同区域。同一区域采用最后应用的组件插件，撤销后恢复当前主题提供的样式。更新、停用或卸载插件会撤销其组件应用。发送、审批、文件写入和原生窗口操作由宿主保管。颜色使用 `#RRGGBB`，圆角为 0 至 32，组件高度为 24 至 220 像素，品牌区和标题栏的小组件最高 40 像素。
+
+### 回复进度
+
+在插件管理中导入[窗边的灵感](examples/reply-phrases.json)，启用后直接生效。也可以在外观编辑器的 **组件样式 → 回复进度** 中每行填写一句。选择其他插件的同一组件可替换短句，停用、撤销或移除后回到当前主题或内置短句。
+
+`customization.components.generation` 接受可选的 `style` 和 `phrases`。后者是 1 至 16 条非空纯文本，每条最多 48 个字符，不能包含换行、控制字符或双向格式控制符。省略后使用内置短句。该组件不执行脚本，也不会收到消息、推理内容、文件名或工具参数。用户关闭文字彩蛋后显示固定状态。关闭动画或使用系统减少动态效果时不轮换文字。
+
+宿主负责计时、请求重试、步骤切换和工具执行状态，插件无法通过等待短句批准或执行操作。输入框的快捷菜单和命令面板复用工作台操作，插件页面沿用 `pages` 注册入口，独立主视图沿用 `runtime.ui`。
 
 ## 功能组件
 
 打开空间后，工作台会使用该空间和项目选中的组件。进入空间前的首页、安装向导和软件更新入口由应用提供。这些入口需要在尚未选择项目时可用，也用于插件停用后的恢复。项目插件无法替换安装包来源或修改更新校验。
 
 日常与工作各自管理组件，工作空间还按项目保存选择。可混用多个插件，或者只替换一项。未选的组件继续使用内置实现。更新、停用或移除插件会清除它的组件选择。重新启用后，按需重新选择。**全部恢复默认** 会同时解除本项目中自定义服务的绑定。
+
+多个窗口同时使用同一项目时，保存只修改本次选过的组件。若其他窗口已更换同一组件，或提供方在页面打开后更新，请重新打开功能组件页核对，再保存。内置工作台向 `/api/plugin/runtime` 提交 `selections` 时，附带 `expectedRevisions`。每个改动项对应打开页面时的提供方版本，使用内置默认或未绑定的服务填 `null`。任一项发生冲突，整次保存会返回 `plugin_changed`。旧调用仍可省略该字段。
 
 ### 在软件内试用
 
@@ -322,7 +387,9 @@ NODE
 
 ### Agent 循环
 
-`runtime.agentLoop` 控制日常和工作空间中一次交互的步骤。插件的默认上限为 4 步，`maxSteps` 可设为 1 至 8。每步接收从 0 开始的 `step`、`maxSteps`、原始 `text`、`mode`、只读标记 `readOnly`、本步新增要求 `corrections`、模型名 `model`、选中的插件 ID 列表 `plugins` 和可用工具说明 `tools`。初始 `state` 与 `previous` 为 `null`，之后可读取上一步返回的 `state`、`previous.text`、`previous.receipts` 和 `previous.edits`。改动项含 `path` 和审核后的 `status`。检查 `receipt.request?.verify` 可识别验证命令，失败时读取 `receipt.details`。
+日常和工作共用任务执行流程。宿主按空间和项目选择组件，核对会话、授权和可见历史，并负责把本步结果写入对应的数据库。工具选择和权限检查使用同一步的工具清单，执行前仍要核对有效授权。日常不会因请求携带工作选项获得项目访问权限。
+
+`runtime.agentLoop` 控制一次交互的步骤。插件的默认上限为 4 步，`maxSteps` 可设为 1 至 8。每步接收从 0 开始的 `step`、`maxSteps`、原始 `text`、`mode`、只读标记 `readOnly`、本轮已读片段的编辑开关 `editFromReads`、本步新增要求 `corrections`、模型名 `model`、选中的插件 ID 列表 `plugins` 和可用工具说明 `tools`。初始 `state` 与 `previous` 为 `null`，之后可读取上一步返回的 `state`、`previous.text`、`previous.receipts` 和 `previous.edits`。改动项含 `path` 和审核后的 `status`。检查 `receipt.request?.verify` 可识别验证命令，失败时读取 `receipt.details`。
 
 | 返回值 | 行为 |
 | --- | --- |
@@ -337,7 +404,7 @@ NODE
 
 - **模型接入** `runtime.model` 支持 `path`、`modelsPath` 和 `response`（`stream` 或 `json`）。路径相对已配置的服务地址。带 `code` 时可用 `protocol` 指定 `compatible`（默认）、`anthropic` 或 `opencode`。其他协议沿用内置处理。聊天、AI 起草、模型发现、定时消息会调用适用的适配器。宿主管理地址和认证，插件可读取发送给模型的上下文。
 - **工具执行** `runtime.tools` 在 QuickJS 中执行。默认接管 `quickjs` 工具，可通过 `targets` 列表指定 `quickjs`、`node`、`mcp`、`openclaw`、`checks`、`search` 和 `workspace`。可读取 `args.target`、`args.plugin`、`args.tool`、`args.input` 和已批准的 `project.files`。只有 `quickjs` 提供 `run()` 来执行原工具。接管其他类型时，插件直接返回结果，原执行路径不会运行。用户选中的工具、参数校验和审批仍然生效。审批卡片和结果会注明执行器。
-- **审批策略** `runtime.approval` 接收 `core`、审批模式 `mode`、当前决定 `decision` 和操作类型 `operation`。工具和指令（`tool`、`command`）还有 `plugin`、`tool`、`input`、`target`、`lowRisk`，文件写入（`edit`）有 `paths`。返回 `allow` 沿用用户授权，`ask` 要求确认，`deny` 拒绝操作。已经拒绝的操作直接拦截。插件无法跳过用户要求的手动确认。
+- **审批策略** `runtime.approval` 接收 `core`、审批模式 `mode`、当前决定 `decision` 和操作类型 `operation`。工具和指令（`tool`、`command`）还有 `plugin`、`tool`、`input`、`target`、`lowRisk`，文件写入（`edit`）有 `paths`。返回 `allow` 沿用用户授权，`ask` 建议确认，`deny` 拒绝操作。完全访问及自动审批下的文件写入不会因 `ask` 多出确认。已有拒绝和插件明确拒绝都直接拦截。插件无法跳过用户要求的手动确认。
 - **命令沙箱** 工作空间的 `runtime.sandbox` 声明 `description` 和 `code`，实现离线虚拟指令。输入包含 `program`、`argv`、`timeoutMs`、项目文本快照 `files`（路径到文本）和是否有省略 `omitted`。返回形如 `{"code":0,"stdout":"完成","changes":[{"path":"README.md","content":"新内容"}]}`。可选 `stderr`。成功时可对快照已有文件提出最多 40 项改动，交给常规文件审批。插件脚本没有系统 Shell 权限。恢复默认可使用现有原生隔离后端。
 
 审批卡片中的 **本会话允许** 和 **始终允许** 绑定到当前工具执行器与所用服务的版本。更换执行器、切换依赖或恢复原工具后，这份授权不再适用。对原工具目标的拒绝规则在替换后仍生效。
@@ -356,7 +423,44 @@ return {text: args.body.answer, input: args.body.inputTokens, output: args.body.
 
 **原生函数调用** 内置接入支持 [Chat Completions 和 Responses](https://developers.openai.com/api/docs/guides/function-calling) 以及 [Anthropic Messages](https://platform.claude.com/docs/en/build-with-claude/streaming) 的 JSON 和流式调用。协议不支持、明确拒绝工具定义或窗口过小时可使用原有文本协议。每步最多 4 个调用，必须有唯一 ID 和完整对象参数。宿主按本轮已声明的工具反查执行目标，整组通过校验后才进入审批。请勿同时提交原生调用和文本操作块。
 
-`runtime.model` 的请求阶段接收 `args.tools`。每项含 `name`、`plugin`、`tool`、`description`、JSON Schema `parameters`，项目探索工具还含 `workspace`。脚本可返回 `{calls:[{id,name,args}]}`，其中 `name` 必须取自本轮定义，`args` 是完整对象。流式接入只在参数完整后返回调用，并以终止帧或 `done:true` 结束。下一次请求的助手消息可带 `toolResults`，每项含原始 `id`、`name`、`plugin`、`tool`、`args` 和宿主回执 `result`。不再匹配原模型和工具定义的历史按引用文本处理。可在兼容协议的模型接入中选用[结构化读取示例](examples/structured-reader.json)，发送 `/read README.md`，再恢复内置接入。
+`runtime.model` 的请求阶段接收 `args.tools`。每项含 `name`、`plugin`、`tool`、`description`、JSON Schema `parameters`，项目探索工具还含 `workspace`。脚本可返回 `{calls:[{id,name,args}]}`，其中 `name` 必须取自本轮定义，`args` 是完整对象。流式接入只在参数完整后返回调用，并以终止帧或 `done:true` 结束。下一次请求的助手消息可带 `toolResults`，每项含原始 `id`、`name`、`plugin`、`tool`、`args` 和宿主回执 `result`。内置协议发送原生调用结果时，会省略内置项目探索和文件审核的本地回执编号。命令、第三方工具、自定义执行器和结果数据内部的编号保持原样。这个步骤仅影响内置协议的请求，`runtime.model` 脚本和 `runtime.agentLoop` 仍接收完整的宿主回执。不再匹配原模型和工具定义的历史按引用文本处理。可在兼容协议的模型接入中选用[结构化读取示例](examples/structured-reader.json)，发送 `/read README.md`，再恢复内置接入。
+
+#### 缓存统计与编辑提议
+
+内置循环在长会话中可利用空余输入空间恢复更早的原生项目查询和结果。只保留同一模型服务与模式下、当前工具版本兼容且位于可见历史内的完整配对。不会重新执行，也不扩大插件、命令、失败结果或审批使用的最近 16 条回执范围。显式选择某条结果时优先使用所选内容。选择第三方 `runtime.model`、`runtime.tools`、`runtime.sessionLog`、`runtime.context` 或 `runtime.agentLoop` 实现时保留其回放路径，切回默认组件即可恢复内置处理。`runtime.session` 给出的可见轮数仍是上限。配对、用量和输入预算校验由宿主负责，不另设可选插件。
+
+内置项目读取工具可在首步识别用户附件的 `workspace/` 显示标签。仅当请求已附上项目文件、目标是已选文件或用户明确提及的索引文件、项目和请求均没有同名路径歧义时，宿主才会在生成审批目标前去掉该标签。适用字段为 `read-lines`、`list-symbols`、`navigate-code` 的 `path`，`compare-files` 的 `path` 和 `other`，以及 `find-files`、`search-text`、`find-references` 中仅指定一个文件的 `pattern`。不会改写目录或通配符。比较双方的标签须同时可解析。权限匹配、审批卡和回执使用实际路径。工具别名、第三方工具执行器、替代 Agent 循环和带翻页游标的请求保持原契约。
+
+请求中的 `args.inputs` 保留原始 `text`，可选 `reference` 是与当前任务有关的简短辅助提示。大项目下，内置循环用稳定的目录概览代替按排序截断的长列表。已点名的文件可在本地可见索引内查找。规划时若标识符只对应一个文件名，可以提供待核实的路径线索。此类推测不会作为解析附件标签的授权依据。目录概览和长读取后的格式提示只用于默认模型、工具、日志、上下文及 Agent 循环。选择上述第三方实现或使用 OpenCode 文本接口时，保留原有列表格式和第三方消息处理方式。切回默认即可恢复。需要将消息转换为纯文本的适配器可按 `reference`、`text`、附件、`context` 的顺序拼接，忽略缺失字段。`reference` 不包含文件正文，也不表示已经获得读取授权。内置循环在最后的答复步骤可发送 `args.toolChoice === "none"`，表示保留已提供的定义和结果，请求直接作答。
+
+模型适配器的请求阶段还接收 `args.promptCache`（当前模型的缓存选项）和 `args.cacheKey`（不透明的路由键）。只在网关支持且用户选择启用时转发缓存选项。旧脚本可忽略新字段。响应可将累计用量表示为 `{input:160, output:10, cache:{read:120, write:8}}`。输入总数包含缓存读取和写入。缓存计数须为非负安全整数，和不超过输入总数。流式响应可分帧提供 `cache.read` 和 `cache.write` 的累计值，同一字段取最新值，不累加。仅有读取量时写入量按 0 处理。仅有写入量或读取量未知时不计命中率，明确返回 `read:0` 才表示没有命中。显式的 `cache:null` 清除本次已报告的缓存数据。显式声明的 NDJSON 数据流按单行对象交给 `sse` 帧处理。
+
+对话输入框的模型菜单沿用当前项目的 `runtime.model`。展开对应 API 服务时，宿主通过已有的模型发现接口请求目录。自定义脚本在 `args.phase === "models"` 时返回模型 ID 字符串数组。选中后，宿主保存配置，下一次对话通过同一模型接入流程发送。账号授权、服务地址、密钥复用和模型选择由宿主管理。ChatGPT 套餐的账号目录仍由登录服务提供。切换接入或停用插件后，重新展开服务商即可按当前接入刷新模型。
+
+[自定义网关示例](examples/cache-gateway.json)使用 `GET /models` 的 `names` 列表和 `POST /generate` 的 `answer`、`actions`、`usage` 字段。网关应提供累计的输入与输出数。例如，返回 `usage: {input: 100, output: 5, read: 0}` 表示确实没有命中。若网关未提供读取量，省略 `read`。只有明确返回读取数时，示例才会提交缓存数据。导入并启用后，在 **设置 → 功能组件 → 模型接入** 为当前项目选择它。切回默认、替换或停用后，内置接入可继续工作。示例不声明额外工具。模型密钥由宿主按配置发送给网关。
+
+当 `args.tools` 含 `edit_file` 时，模型可返回 `{calls:[{id:"p1",name:"edit_file",args:{path:"app.ts",oldText:"count = 1",newText:"count = 2"}}]}`。允许编程模式已选择的文件，或开启 `editFromReads` 后本轮实际读取的片段。若工具列表中有 `create_file`，可用 `{id:"p2",name:"create_file",args:{path:"new.ts",content:"export const count = 2;"}}` 新建文件。已有路径不能覆盖。文件提议可成批提交，不能混入读取、验证、任务或文本操作块。宿主将通过校验的调用转换为局部补丁，和文本协议共用 `runtime.patch`、审批、版本检查与撤销。提议本身不授予写权限。审查通过后，同一任务的下一次模型请求可在 `toolResults` 中看到 `review:"applied"` 和实际文件路径。原文未匹配时，内置循环可回传 `error:"old_text_not_found"`，让模型提出新的精确替换。
+
+当 `args.tools` 含 `edit_files` 时，一次调用可提交 2 至 12 处精确替换。每处均指向原始快照，允许重复路径，区间不能重叠。必须单独调用，不能混合验证或其他操作。例如下面的调用可同步修改两个模块。
+
+```json
+{"calls":[{"id":"group1","name":"edit_files","args":{"patches":[
+  {"path":"client.ts","oldText":"const limit = 5","newText":"const limit = 8"},
+  {"path":"server.ts","oldText":"const limit = 5","newText":"const limit = 8"}
+]}}]}
+```
+
+`edit_files` 是宿主对已有补丁数组的原生表示。仍由所选 `runtime.patch` 按文件处理补丁，既有授权、版本和审批检查保持有效。模型接入只在宿主提供该工具时使用。小窗口可以退回单条编辑。一个原生 ID 对应一个结果，成功后 `files` 按目标返回 `path` 与 `review`，取值为 `applied` 或 `unchanged`。同一文件有多处替换时合并为一份审阅记录。
+
+批量匹配失败时，整批均未执行。多条 `edit_file` 各自得到回执，单条 `edit_files` 得到 `batch_conflict` 和按原顺序排列的 `issues`。匹配无误的项标为 `batch_not_applied`。只有完整提供的目标才可生成原文冲突摘录。无实际变化和可定位的新语法错误也可提示模型纠正。重提必须保留工具、路径顺序和重复项，使用新调用 ID，与单文件共用一次纠正机会。自定义补丁提供方的冲突不会由内置匹配器接管。
+
+内置循环可在预算内纠正一次补丁。宿主按补丁合并和换行处理后的实际内容判断改动。如果所有提案都未产生变化，内置原生编辑可以获得 `unchanged`，没有纠正时按受阻处理。自定义补丁不会被内置纠正逻辑重写。缺少读取时会先返回 `read_required`，首次补读单独计一次。`unchanged` 表示原文和替换文本相同。`old_text_not_unique` 表示要补入更多上下文。原文未找到或不唯一时，回执可能包含 `options` 数组，每项给出 `oldText` 和 `newText`。这些候选是供模型参考的引用数据，最多三项，总计不超过 1,200 字节。如果模型将连续几行原文用空格连接，只有完整片段匹配且唯一一行需要改变时才会建议该行的精确替换。不能直接执行，也不能代替审批。`syntax_error` 会附上 `diagnostic`（路径、行列、诊断编号及可选消息）。`currentLines` 在空间允许时提供 `start` 和原始 `text`。只可提交同一目标的新精确替换。若收到 `read_before_edit` 或 `edit_before_verify`，该批次全部未执行。请分别重新请求读取或修改，等待实际结果后再决定后续操作。每个新调用使用新的 ID。重新提交混合批次中的文件操作时，原生工具列表暂时只提供该批次包含的编辑和新建操作。宿主仍会核对顺序、路径、授权和版本。
+
+项目级 `runtime.patch` 可替换内置补丁处理和语法预检，宿主仍核对目标、版本、审批和写入事务。整文件提议继续走宿主的编辑流程。替换 `runtime.agentLoop` 后由所选循环决定下一步。恢复内置实现可在 **设置 → 功能组件** 对应项选择默认，也可停用或移除提供方。
+
+内置项目读取可将 `./` 开头的相对路径、十进制正整数行号字符串、`"true"` 或 `"false"` 和首页空游标转换成规范参数，再校验和审批。`runtime.tools` 和 `runtime.language` 的自定义执行器保留原参数契约。翻页只能沿用同一查询返回的 `next`。受限命令的原生定义要求显式提交布尔值 `verify`。普通命令传 `false`，检查命令传 `true`。旧文本调用省略该字段时不计为验证。
+
+续步顺序与纠正策略属于内置循环，第三方 `runtime.agentLoop` 仍决定每一步的操作。会话可见范围由 `runtime.session` 和 `runtime.sessionLog` 决定，压缩时沿用 `runtime.context`。宿主负责验证回执对应关系、权限、版本与用量。原生协议要求的临时续接字段仅在匹配的请求前缀内传递，不写入会话或传给脚本。
 
 ### 添加页面和替换主视图
 
@@ -373,7 +477,9 @@ return {text: args.body.answer, input: args.body.inputTokens, output: args.body.
 }
 ```
 
-页面运行在隔离的 iframe 内。使用 `narrowSignal.onUpdate(listener)` 订阅 `core`、`locale` 和 `dark`，返回值可取消订阅。选中的主视图还会收到当前会话的 `messages`（每项有 `role`、`text`、`created`）、实时回复 `stream` 和忙碌状态 `busy`。显示消息时用 `textContent`。调用 `narrowSignal.proposeDraft(text)` 后，用户点击 **加入输入框** 才会写入草稿。页面关闭后宿主销毁页面和通信通道。页面需要持久保存的内容应在关闭前交给用户。
+页面运行在隔离的 iframe 内。使用 `narrowSignal.onUpdate(listener)` 订阅 `core`、`locale` 和 `dark`，返回值可取消订阅。选中的主视图还会收到当前会话的 `messages`（每项有 `role`、`text`、`created`）、实时回复 `stream` 和忙碌状态 `busy`。显示消息时用 `textContent`。调用 `narrowSignal.proposeDraft(text)` 后，用户点击 **加入输入框** 才会写入草稿。宿主按合并后的全文检查输入框上限（48,000 个 UTF-16 代码单元，含拼接时的换行）。合并超限时，原草稿和本次提议都保留，缩短原草稿后可重试。页面关闭后宿主销毁页面和通信通道。页面需要持久保存的内容应在关闭前交给用户。
+
+查看定时消息的原回复或审核 TODO 时，宿主会显示内置对话，方便定位消息和确认结果。插件的主视图选择保持不变。
 
 ### 会话、存储与调度
 
@@ -381,6 +487,24 @@ return {text: args.body.answer, input: args.body.inputTokens, output: args.body.
 - **会话策略** `order` 可用 `recent` 或 `title`。`historyTurns` 为发送给模型的最大历史轮数，范围 0 至 1000。已保存的会话内容仍可查看和导出。
 - **附件存储** 新图片可用 `inline` 保存为内嵌 JSON，也可用 `binary` 写入独立的 SQLite BLOB。两种格式可以混用，切换和恢复默认后都可读取。主数据库和事务由宿主管理。
 - **调度** 当前项目就绪队列可用 `due`、`manual-first` 或 `newest-first`。时间、重复周期及防重复执行由宿主管理。
+
+[会话策略示例](examples/conversation-policy.json) 同时声明 `runtime.session`、`runtime.storage` 和 `runtime.scheduler`。从 **设置 → 插件** 导入并启用后，到 **设置 → 功能组件** 单独选择图片存储，也可同时选择标题排序和手动消息优先。可以只将存储换给其他提供方，或单独恢复默认。停用提供方后，其余提供方的选择保持不变。日常与各工作项目分开保存选择。
+
+历史查找和已发送附件预览使用宿主保存的原始消息，`runtime.sessionLog` 的回放文字只影响对话显示和模型历史。切换图片存储只影响后续写入。第三方可通过 `runtime.ui` 替换主视图，通过 `runtime.patch` 提供文件补丁策略，文件写入前的版本核对、冲突草稿、恢复与撤销由宿主处理。输入框与合并窗口的交互直接内置，无需安装示例或授予额外权限。
+
+#### 本地工作台请求
+
+以下接口由工作台在当前空间和项目范围内调用。插件页面仍通过已声明的页面权限与宿主通信。
+
+| 请求 | 用法 |
+| --- | --- |
+| `GET /api/history/search` | `q` 为查询文字。可传 `session` 限定会话，传 `scope=attachments` 只查附件正文。结果含 `matches`，有后续页时将 `next` 原样用作同一查询的 `cursor`。附件结果包含从零开始的 `part`。 |
+| `GET /api/history/attachment` | 同时传 `session`、`message` 和 `part`，仅返回这条消息保存的相应附件。 |
+| `GET /api/session/removal?id=…` | 返回会话的影响摘要和 `revision`。向 `/api/session/clear` 或 `/api/session/delete` 提交 `session` 时一并传 `expectedRevision`。内容已变会返回 409 和 `session_contents_changed`。 |
+| `GET /api/reminders`、`GET /api/schedules` | 每行返回 `revision`。编辑、暂停、恢复、立即运行、重试或移除记录时，按动作向 `/api/reminder` 或 `/api/schedule` 提交该行的 `expectedRevision`。冲突返回 409 和 `schedule_changed`。 |
+| `POST /api/reminder`、`POST /api/schedule` | 新增时可传 `requestId`，由 16 至 80 位英文字母、数字、连字符或下划线组成。对同一次新增的重试复用原值和原请求内容。另一次有意新增使用新值。 |
+
+旧客户端可以省略 `expectedRevision` 和 `requestId`。工作台自动传入适用字段。并发校验和防止重复创建都在本地事务中完成，与插件选用的排序策略相互独立。
 
 聊天框底部的 **思考** 控件设置当前模型的强度。外观插件可在 **组件样式 → 思考强度** 更改按钮文字、颜色和圆角，也可选下拉框、弹出菜单或点击轮换。清单对应字段为 `customization.components.reasoning`，其中 `reasoning` 对象接受 `control`（`select`、`menu`、`cycle`）和 `label`。档位仍使用所选模型的标准配置。
 
@@ -436,7 +560,7 @@ return {text: args.body.answer, input: args.body.inputTokens, output: args.body.
 
 Node 工具在独立子进程中异步执行，函数体可直接使用 `require`、`process`、`fetch`，也可通过 `node.require` 访问。工作目录是当前项目根目录，`project.files` 仍是可选的只读快照。每次执行上限 15 秒、输出 64 KB，同时最多运行 2 个 Node 工具。
 
-`permissions` 是审批时的能力声明，不限制代码本身：批准后插件以你的用户权限运行，能访问进程可及的文件、网络和命令。请只安装来源可信的 Node 插件。日常核心不加载 Node 工具；工作核心的规划、编程模式可用。需要批准的受限指令使用一次性确认。其它工具的确认选项随当前操作审批模式变化。
+`permissions` 是审批时的能力声明，不限制代码本身：批准后插件以你的用户权限运行，能访问进程可及的文件、网络和命令。请只安装来源可信的 Node 插件。日常空间不加载 Node 工具；工作空间的规划、编程模式可用。需要批准的受限指令使用一次性确认。其它工具的确认选项随当前操作审批模式变化。
 
 ## 技能包
 
@@ -460,7 +584,7 @@ Node 工具在独立子进程中异步执行，函数体可直接使用 `require
 }
 ```
 
-保存并启用后，当前核心和项目的 **技能** 列表会在适用模式显示这些条目。勾选后正文随本轮请求发送。插件停用、卸载或更新后，旧条目会失效。技能提供提示指令，工具和项目文件权限由各自的选择与审批控制。
+保存并启用后，当前空间和项目的 **技能** 列表会在适用模式显示这些条目。勾选后正文随本轮请求发送。插件停用、卸载或更新后，旧条目会失效。技能提供提示指令，工具和项目文件权限由各自的选择与审批控制。
 
 在工作项目的 `.nuvora/skills` 或兼容目录 `.dsh/skills` 可放置 `<名称>/SKILL.md` 或 `<名称>.md`。现有 `.opencode/skills`、`.agents/skills` 和 `skills` 继续使用 `<名称>/SKILL.md`。Markdown 开头可填写 `name` 和 `description`。同名技能可按来源选择。
 
@@ -470,6 +594,6 @@ Node 工具在独立子进程中异步执行，函数体可直接使用 `require
 
 - **读取本机插件列表** 使用本机 OpenClaw CLI。可以从 ClawHub、npm 或本地路径安装，也可以启用、停用和预览卸载。CLI 要求额外权限审核时，按它返回的提示在终端完成。CLI 不在 PATH 上时，可在启动 Narrow Signal 前把 `NUVORA_OPENCLAW_CLI` 设为本机可执行文件或 OpenClaw 的 `openclaw.mjs` 的绝对路径。CLI 的插件列表和安装作用于同一份本机 OpenClaw 配置。
 - **添加工具映射** 填入插件注册的工具名和参数定义，再审核并保存该插件。启用映射并选择用于本轮后，运行前会显示网关地址、工具名和将发送的参数。
-- 适配器使用网关的 `POST /tools/invoke`，由 OpenClaw 按自身策略处理工具。兼容范围为该接口可调用的工具。通道、主题、提供商和钩子不会加载进 Narrow Signal。原生插件和两个核心可独立运行。
+- 适配器使用网关的 `POST /tools/invoke`，由 OpenClaw 按自身策略处理工具。兼容范围为该接口可调用的工具。通道、主题、提供商和钩子不会加载进 Narrow Signal。日常和工作都可以直接使用原生插件。
 
 [OpenClaw 插件管理](https://docs.openclaw.ai/plugins/manage-plugins) · [OpenClaw 单工具接口](https://docs.openclaw.ai/gateway/tools-invoke-http-api)

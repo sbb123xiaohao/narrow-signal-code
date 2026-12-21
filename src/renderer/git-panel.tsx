@@ -1,6 +1,7 @@
 import {createSignal,For,Show} from 'solid-js';
 import {GitBranch,RefreshCw,X} from 'lucide-solid';
 import type {GitFile,GitPreview,GitSnapshot,WorktreeInfo} from '../shared/git.js';
+import {promptTextLimit} from '../shared/contracts.js';
 import {api} from '../web/ui.js';
 import {showDialog} from '../web/modal-focus.js';
 import {t} from '../web/i18n.js';
@@ -72,8 +73,9 @@ export function GitPanel(props:Props){
     await load();
   });
   const openTree=(root:string)=>{setChanged(false);dialog.close();props.open(root);};
+  const quotedDraft=()=>[props.draft,t('gitQuote')+' '+title(),preview()?.diff].filter(Boolean).join('\n\n');
   const addDiff=()=>{
-    props.use([props.draft,t('gitQuote')+' '+title(),preview()?.diff].filter(Boolean).join('\n\n'));
+    props.use(quotedDraft());
     dialog.close();
   };
   const files=(list:GitFile[],index:boolean)=><For each={list}>{file=>
@@ -85,7 +87,7 @@ export function GitPanel(props:Props){
     </div>}
   </For>;
   return <>
-    <button class="icon-button" data-testid="git" aria-label={t('gitTitle')} title={t('gitTitle')}
+    <button id="open-project-git" class="icon-button" data-testid="git" aria-label={t('gitTitle')} title={t('gitTitle')}
       disabled={props.busy} onClick={()=>{setError('');setState(undefined);resetPreview();setTab('changes');showDialog(dialog);}}>
       <GitBranch size={17} aria-hidden="true"/>
     </button>
@@ -192,7 +194,7 @@ export function GitPanel(props:Props){
                 <Show when={result().truncated}><small>{t('gitTruncated')}</small></Show>
                 <PatchView text={result().diff||t('gitEmpty')}/>
                 <div class="agent-actions">
-                  <button class="button quiet compact" disabled={!result().diff||result().diff.length+props.draft.length+title().length>47800}
+                  <button class="button quiet compact" disabled={!result().diff||quotedDraft().length>promptTextLimit}
                     onClick={addDiff}>{t('gitAddDraft')}</button>
                   <Show when={tree()}>{target=><>
                     <button class="button primary compact" disabled={blocked()||!result().canMerge}

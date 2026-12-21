@@ -1,5 +1,5 @@
 import {randomUUID} from 'node:crypto';
-import {Problem,nonempty,type AgentControl,type AgentInput,type AgentLimit,type AgentRun} from '../shared/contracts.js';
+import {Problem,nonempty,requiredText,type AgentControl,type AgentInput,type AgentLimit,type AgentRun} from '../shared/contracts.js';
 import {workspaceToolSource} from '../shared/plugins.js';
 import type {Store} from './store.js';
 import type {SessionRuns} from './session-runs.js';
@@ -26,13 +26,13 @@ export function currentRun(store:Store,session:string,id?:string):AgentRun|undef
     WHERE s.run=? AND m.session=?`).get(row.id,session)!;
   let status=String(row.status);
   if (status==='review') {
-    const step=store.db.prepare('SELECT message,context FROM agent_steps WHERE run=? ORDER BY step DESC LIMIT 1').get(row.id);
+    const step=store.db.prepare("SELECT message,json_type(context,'$.prompt') AS resumable FROM agent_steps WHERE run=? ORDER BY step DESC LIMIT 1").get(row.id);
     if (step) {
       const reviewed=reviewedStep(store,String(step.message));
       const plan=store.db.prepare('SELECT status FROM plans WHERE id=? AND session=?').get(step.message,session);
       if (reviewed.stopped || plan?.status==='rejected') status='blocked';
       else if (reviewed.ready && plan?.status!=='pending')
-        status=step.context?'ready':Number(usage.steps)>=Number(row.step_limit)&&!plan?'stepBudget':'complete';
+        status=Number(usage.steps)>=Number(row.step_limit)&&!plan?'stepBudget':step.resumable?'ready':'complete';
     }
   }
   return {id:String(row.id),goal:String(row.goal),status,limit:limits(row),steps:Number(usage.steps),
@@ -76,7 +76,7 @@ export function changeControls(store:Store,runs:SessionRuns,session:string,reque
         store.db.prepare(`UPDATE plugin_calls SET status='rejected',error='agent_readonly',decision='deny' WHERE session=?
           AND status='pending' AND (plugin<>? OR runner_revision IS NOT NULL)`).run(session,workspaceToolSource);
       }
-    } else if (action==='queue') insert('queue',nonempty(text,4000));
+    } else if (action==='queue') insert('queue',requiredText(text,4000));
     else if (action==='remove') {
       const id=nonempty(request.id,64);
       const item=state.inputs.find(item=>item.id===id);
@@ -84,7 +84,7 @@ export function changeControls(store:Store,runs:SessionRuns,session:string,reque
       store.db.prepare('DELETE FROM agent_inputs WHERE session=? AND id=?').run(session,id);
     } else if (action==='steer'||action==='pause') {
       if (!active) throw new Problem(409,'task_changed');
-      if (action==='steer') insert('steer',nonempty(text,4000));
+      if (action==='steer') insert('steer',requiredText(text,4000));
       else setRunStatus(store,session,String(run),'pausing');
     } else throw new Problem(400,'invalid_input');
   });
@@ -126,13 +126,24 @@ export function consumeInput(store:Store,session:string,id:string){
     throw new Problem(409,'task_changed');
 }
 
-export function reviewedStep(store:Store, message:string) {
+export function reviewedStep(store:Store, message:string, allowReadCorrection=false) {
   const files=store.db.prepare('SELECT path,status,after FROM edits WHERE message=? ORDER BY rowid').all(message);
-  const calls=store.db.prepare('SELECT id,status,error FROM plugin_calls WHERE message=? ORDER BY rowid').all(message);
+  const calls=store.db.prepare('SELECT id,status,error,mode,plugin,tool,runner_revision,decision FROM plugin_calls WHERE message=? ORDER BY rowid').all(message);
   const pending=calls.filter(row=>row.status==='pending'||row.status==='running');
+  // A parallel read gets the same single correction as a lone read. Every
+  // sibling must be an auto-approved host inspection, including successes.
+  const correctable=allowReadCorrection && !files.length && calls.some(row=>row.status==='failed') &&
+    calls.every(read=>{
+      if (read.mode!=='build' || read.plugin!==workspaceToolSource ||
+          read.runner_revision!==null || read.decision!=='auto_allow') return false;
+      if (read.status!=='failed') return read.status==='done';
+      return (['read-lines','list-symbols','compare-files'].includes(String(read.tool)) &&
+        ['file_missing','inspection_large','not_text'].includes(String(read.error))) ||
+        (read.tool==='navigate-code' && read.error==='invalid_input');
+    });
   const stopped=files.some(row=>row.status==='rejected'||row.status==='undone') ||
-    calls.some(row=>row.status==='rejected'||(row.status==='failed' && row.error!=='isolated_exit'));
+    (!correctable && calls.some(row=>row.status==='rejected'||(row.status==='failed' && row.error!=='isolated_exit')));
   const waiting=files.some(row=>row.status==='pending');
-  return {files,stopped,ready:!stopped && !waiting && !pending.length,
+  return {files,hasCalls:calls.length>0,stopped,correctable,ready:!stopped && !waiting && !pending.length,
     lastApproval:!stopped && !waiting && pending.length===1 ? String(pending[0].id) : undefined};
 }

@@ -19,6 +19,7 @@ function topics() {
       ['sandboxMethod','.general-connections summary'],
     ],
     personalization: [
+      ['replyPhrases','[data-v=replyPhrases]'], ['component.generation','[data-v=replyPhrases]'],
       ['startupIntro','[data-v=intro][role=switch]'], ['startupGreeting','[data-v=greeting]'],
       ['manageReminders','[data-act=reminders]'], ['introVisual','[data-act=personal-upload]'],
     ],
@@ -29,13 +30,15 @@ function topics() {
       ['preferencesGeneration','#context-window'], ['window','#context-window'], ['promptCache','[name=promptCache]'], ['providerAccount','[data-act=provider-account]'],
       ['chatGptService','#model-service'], ['protocol','#provider-kind'],
     ],
+    webSearchTool: [['searchProvider','#search-service-form [name=choice]:checked'],
+      ['Exa','#search-service-form [value=exa]'],['Brave Search','#search-service-form [value=brave]'],
+      ['searchPlan','#search-service-form [value=auto]']],
     skills: [['importSkill','[data-act=import-skill]'], ['skillEditor','[data-act=skill-editor]']],
     plugins: [['pluginManage',manage], ['MCP',manage], ['pluginCatalogSearch',manage]],
-    runtime: workspace().overview() ? runtimeOptions().map(kind => [runtimeLabel(kind), `select[name="${kind}"]`]) : [],
+    runtime: workspace().overview() ? runtimeOptions().map(kind => [runtimeLabel(kind), `select[name="${kind}"],[data-runtime-kind="${kind}"]`]) : [],
     permissions: [['approval'], ['permRulesTitle'], ['sandboxMethod'], ['permCapabilities']],
     sync: [['history'], ['liveSection'], ['login','[name=email]'], ['password','[name=password]']],
   };
-  if (!getBoot().webSearchAvailable) pages.general.push(['webSearchTool','[data-search-setup]']);
   if (getBoot().connections?.platform==='windows') {
     pages.general.push(['wslDistributions','.general-connections summary'], ['sandboxWindowsMethod','.general-connections summary']);
   }

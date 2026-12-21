@@ -1,4 +1,4 @@
-import {Problem,str} from '../shared/contracts.js';
+import {Problem,storedText} from '../shared/contracts.js';
 import type {LiveMessage} from '../shared/live-sync.js';
 import {readCache} from '../shared/cache-usage.js';
 
@@ -19,18 +19,23 @@ const integer=(value:unknown)=>typeof value==='number'&&Number.isSafeInteger(val
 export function readLiveMessage(value:unknown):LiveMessage {
   if(!value||typeof value!=='object'||Array.isArray(value))throw new Problem(400,'invalid_input');
   const raw=value as Record<string,unknown>;
-  const origin=str(raw.origin,80);
+  const origin=storedText(raw.origin,80);
   const created=integer(raw.created);
   if(!origin||created===null||created>8_640_000_000_000_000||
     (raw.role!=='user'&&raw.role!=='assistant'))throw new Problem(400,'invalid_input');
   const cost=raw.cost;
   const input=integer(raw.input),cache=readCache(raw.cache,input);
   return {
-    origin,created,role:raw.role,text:str(raw.text,500_000),
+    origin,created,role:raw.role,text:storedText(raw.text,500_000),
     input,output:integer(raw.output),duration:integer(raw.duration),...(cache?{cache}:{}),
     cost:typeof cost==='number'&&Number.isFinite(cost)&&cost>=0?cost:null,
-    model:typeof raw.model==='string'&&raw.model.length<=160?raw.model:null,
+    model:typeof raw.model==='string'&&raw.model.length<=160?storedText(raw.model,160):null,
   };
+}
+
+// Retried sends can have a different timestamp or updated usage information.
+export function verifyLiveContent(stored:{role:unknown;text:unknown},message:LiveMessage) {
+  if(stored.role!==message.role||stored.text!==message.text)throw new Problem(409,'live_conflict');
 }
 
 export function messageBatch<T>(rows:Iterable<T>) {

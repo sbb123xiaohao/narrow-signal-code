@@ -1,5 +1,5 @@
 type Line = { kind: 'same' | 'add' | 'remove'; text: string };
-export const sourceLines = (text: string) => text.match(/[^\n]*\n|[^\n]+$/g) ?? [];
+export const sourceLines = (text: string) => text.match(/[^\r\n]*(?:\r\n?|\n)|[^\r\n]+$/g) ?? [];
 
 export function lineDiff(original: string, proposed: string): Line[] | null {
   const before = sourceLines(original);

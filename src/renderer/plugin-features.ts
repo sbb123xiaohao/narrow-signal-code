@@ -2,7 +2,7 @@ import pocketCat from '../../docs/examples/pocket-cat.json' with {type: 'json'};
 import { err, t } from '../web/i18n.js';
 import { api, core, modal, toast } from '../web/ui.js';
 import { getOver, getProject, getView } from '../web/state.js';
-import { confirmDialog, pickFile } from '../web/modals.js';
+import { confirmDialog, paintSettings, pickFile } from '../web/modals.js';
 import {
   buildOpenClawLink,
   changePlugin,
@@ -155,20 +155,26 @@ export function createPluginFeatures({
       editImportedPlugin();
       return;
     }
-    if (act === 'plugin-toggle') {
-      conversation.togglePlugin(val);
-      return;
-    }
     if (act === 'plugin-remove-ask') {
       confirmDialog('plugin-remove', t('remove'), t('pluginRemoveConfirm') + ' · ' + val, val);
       return;
     }
     if (act === 'plugin-enable' || act === 'plugin-disable' || act === 'plugin-remove') {
       const owner = {core, project:getProject().id, id:val};
-      await changePlugin(val, act === 'plugin-enable' ? 'enable' : act === 'plugin-disable' ? 'disable' : 'remove');
-      if (act === 'plugin-remove') await removePluginMedia(owner).catch(() => {});
-      await load();
-      if (modal.open) pluginManager();
+      const button = el instanceof HTMLButtonElement ? el : undefined;
+      const preferences = !!button?.closest('.preferences-content');
+      if (button) button.disabled = true;
+      try {
+        await changePlugin(val, act === 'plugin-enable' ? 'enable' : act === 'plugin-disable' ? 'disable' : 'remove');
+        if (act === 'plugin-remove') await removePluginMedia(owner).catch(() => {});
+        if (core !== owner.core || getProject().id !== owner.project) return;
+        await load();
+        if (!modal.open || (button && !button.isConnected)) return;
+        if (preferences) paintSettings();
+        else pluginManager();
+        const next = act === 'plugin-enable' ? 'plugin-disable' : 'plugin-enable';
+        modal.querySelector<HTMLButtonElement>(`[data-act="${next}"][data-v="${CSS.escape(val)}"]`)?.focus();
+      } finally { if (button) button.disabled = false; }
       return;
     }
     if (act === 'plugin-approve' || act === 'plugin-reject') {

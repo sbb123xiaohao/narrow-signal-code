@@ -14,6 +14,45 @@ const nextPassword='fixture replacement password';
 const totpCode=seed=>otp(seed,Math.floor(Date.now()/30000));
 const different=code=>(code[0]==='1'?'2':'1')+code.slice(1);
 
+test('sync refuses snapshots beyond restore limits without consuming a backup slot',async t=>{
+ const f=await fixture(t,false), {token}=await f.register();
+ const save=backup=>f.request('put',{title:'Scope',backup:{version:1,core:'work',title:'Scope',messages:[],tasks:[],...backup}},token);
+ const tasks=Array(5000).fill({text:'A',done:false});
+ assert.equal((await save({tasks})).status,200);
+ for(const large of [{tasks:tasks.concat(tasks[0])},{messages:Array(5001).fill({role:'assistant',text:'Reply',created:1})}]){
+   const result=await save(large);
+   assert.equal(result.status,413);
+   assert.equal(result.body.code,'sync_backup_large');
+ }
+ assert.equal((await f.post('list',{},token)).backups.length,1);
+});
+
+test('a snapshot cannot be saved with invalid task state, dates, text or core',async t=>{
+ const f=await fixture(t,false), {token}=await f.register();
+ const backup={version:1,title:'Before',messages:[],tasks:[]};
+ for(const change of [
+   {tasks:[{text:'A',done:'false'}]}, {messages:[null]}, {core:'other'},
+   {core:'daily',tasks:[{text:'work only',done:false}]},
+   {messages:[{role:'assistant',created:9e15,text:'too late'}]},
+   {messages:[{role:'user',created:1,text:'prefix\0suffix'}]},
+ ]){
+   const res=await f.request('put',{title:'Before',backup:{...backup,...change}},token);
+   assert.equal(res.status,400,JSON.stringify(change));
+ }
+ assert.equal((await f.post('list',{},token)).backups.length,0);
+});
+
+test('old snapshots without an inner title remain restorable under the stored title',async t=>{
+ const f=await fixture(t,false), {token}=await f.register();
+ const {id}=await f.post('put',{title:'Earlier title',backup:{version:1,messages:[],tasks:[]}},token);
+ const db=new DatabaseSync(path.join(f.dir,'sync.sqlite'));
+ try { db.prepare('UPDATE backups SET data=? WHERE id=?').run(JSON.stringify({version:1,messages:[],tasks:[]}),id); }
+ finally {db.close();}
+ const {backup}=await f.post('get',{id},token);
+ assert.equal(backup.title,'Earlier title');
+ assert.equal(backup.core??'work','work');
+});
+
 async function fixture(t,configureMail=true){
  const dir=await mkdtemp(path.join(tmpdir(),'nuvora-accounts-'));
  const inbox=[];

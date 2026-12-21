@@ -1,4 +1,4 @@
-const release='nuvora-mobile-0.21.6';
+const release='nuvora-mobile-1.3.2-drafts';
 const shell=['/mobile/','/mobile/app.js','/mobile/style.css','/mobile/manifest.webmanifest','/mobile/icon.png','/select-menu.css'];
 self.addEventListener('install',event=>event.waitUntil(caches.open(release).then(cache=>cache.addAll(shell))));
 self.addEventListener('activate',event=>event.waitUntil(caches.keys().then(keys=>Promise.all(

@@ -1,7 +1,13 @@
-import { editReviewKey, type Edit } from '../shared/contracts.js';
+import { editReviewKey, type Edit, type ReviewIssue } from '../shared/contracts.js';
 import { t } from './i18n.js';
 import { E, btn, count, icon } from './ui.js';
 import { lineDiff } from '../shared/line-diff.js';
+
+export function reviewIssueLabel(issue:ReviewIssue) {
+  if (!issue.line) return t('patchSyntaxUnavailable')+'\n'+issue.path;
+  const position=issue.path+' '+issue.line+':'+issue.column;
+  return t('patchSyntaxIssue')+'\n'+[position,issue.code,issue.message].filter(Boolean).join(' · ');
+}
 
 function changedLines(edit: Pick<Edit, 'before' | 'after'>) {
   const lines = lineDiff(edit.before ?? '', edit.after ?? '');
@@ -31,9 +37,9 @@ function changedLines(edit: Pick<Edit, 'before' | 'after'>) {
     }
     if (skipped) rows.push(gap);
     skipped = false;
-    const text = line.text.replace(/\r?\n$/, '');
+    const text = line.text.replace(/(?:\r\n?|\n)$/, '');
     const ending = line.kind === 'same' ? '' : line.text.endsWith('\r\n') ? 'CRLF' :
-      line.text.endsWith('\n') ? '' : t('reviewNoNewline');
+      line.text.endsWith('\r') ? 'CR' : line.text.endsWith('\n') ? '' : t('reviewNoNewline');
     const sign = line.kind === 'add' ? '+' : line.kind === 'remove' ? '−' : ' ';
     rows.push(`<div class="diff-row diff-${line.kind}"><span>${oldNumber}</span><span>${newNumber}</span><code>${sign} ${E(text)}${ending ? '<small>' + E(ending) + '</small>' : ''}</code></div>`);
   }
@@ -54,7 +60,9 @@ export function fileReview(edit: Edit, open = edit.status === 'pending') {
       (edit.before !== null && edit.after !== null ? btn('edit-merge', t('mergeReview'), '', 'btn', edit.id) : '')
     : edit.status === 'applied' ? btn('edit-undo', t('undo'), '', 'btn', edit.id) : '';
   const kind = edit.before === null ? t('reviewNewFile') : edit.after === null ? t('reviewDeletedFile') : '';
-  return `<details class="review file-review" data-edit-id="${E(edit.id)}" ${open ? 'open' : ''}><summary>${icon('code', 16)} <b>${E(edit.path)}</b> ${kind ? '<small>' + E(kind) + '</small>' : ''} <small>${E(t(edit.status))}</small></summary><div class="file-diff"${open ? ' data-loaded' : ''}>${open ? fileReviewDiff(edit) : ''}</div>${controls ? '<div class="actions">' + controls + '</div>' : ''}</details>`;
+  const warning=edit.status==='pending' && edit.reviewIssue
+    ? `<p class="panel-help" role="alert">${E(reviewIssueLabel(edit.reviewIssue))}</p>` : '';
+  return `<details class="review file-review" data-edit-id="${E(edit.id)}" ${open ? 'open' : ''}><summary>${icon('code', 16)} <b>${E(edit.path)}</b> ${kind ? '<small>' + E(kind) + '</small>' : ''} <small>${E(t(edit.status))}</small></summary>${warning}<div class="file-diff"${open ? ' data-loaded' : ''}>${open ? fileReviewDiff(edit) : ''}</div>${controls ? '<div class="actions">' + controls + '</div>' : ''}</details>`;
 }
 
 export function loadFileReview(details: HTMLDetailsElement, edits: Edit[]) {

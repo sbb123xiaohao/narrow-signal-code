@@ -1,6 +1,6 @@
 import { chosenRuntime, modelAdapter } from './runtime-components.js';
 import { randomUUID } from 'node:crypto';
-import { Problem, nonempty, str } from '../shared/contracts.js';
+import { Problem, nonempty, requiredText, str } from '../shared/contracts.js';
 import type { Core, Provider, ScheduledMessage } from '../shared/contracts.js';
 import { nextOccurrence } from '../shared/schedules.js';
 import type { ScheduleRun, ScheduleTiming } from '../shared/schedules.js';
@@ -10,7 +10,8 @@ import { failure } from './net.js';
 import { withProvider } from './providers.js';
 import type { Result } from './providers.js';
 import type { ChatGptPlan } from './chatgpt-plan.js';
-import { resumeDue, timingFrom } from './schedule-timing.js';
+import { creationId, resumeDue, timingFrom } from './schedule-timing.js';
+import { digest } from './files.js';
 import type { SessionRuns } from './session-runs.js';
 import type { Store } from './store.js';
 import type { StudioUsageRecorder } from './studio-usage.js';
@@ -25,6 +26,7 @@ interface ScheduleCore {
 
 type Target = Pick<Provider, 'id' | 'name' | 'kind' | 'base' | 'model' | 'env' | 'planAccount'>;
 type Job = ScheduleTiming & {
+  lastRun: string | null;
   id: string; session: string; project: string; text: string; provider: string; locale: string;
   status: 'pending' | 'running' | 'done' | 'failed';
   error: string | null; attempt: string | null; paused: number; queued_at: number | null;
@@ -33,7 +35,19 @@ type Job = ScheduleTiming & {
 const pollInterval = 5_000;
 const requestTimeout = 120_000;
 const leaseDuration = 180_000;
-const jobSelect = 'SELECT j.*,s.project FROM scheduled_messages j JOIN sessions s ON s.id=j.session';
+// Include the latest run even if a manually started recurring job has already
+// returned to its previous "pending" state by the time another window responds.
+const jobSelect = `SELECT j.*,s.project,s.title AS sessionTitle,s.main AS sessionMain,
+  (SELECT r.id FROM schedule_runs r WHERE r.schedule=j.id ORDER BY r.rowid DESC LIMIT 1) AS lastRun,
+  m.id AS message,m.session AS resultSession
+  FROM scheduled_messages j JOIN sessions s ON s.id=j.session
+  LEFT JOIN messages m ON m.id=coalesce(
+    (SELECT r.message FROM schedule_runs r WHERE r.schedule=j.id AND r.message IS NOT NULL ORDER BY r.rowid DESC LIMIT 1),j.id)`;
+
+function revision(job:Job) {
+  return digest(JSON.stringify([job.id,job.session,job.text,job.locale,job.provider,job.due,job.repeat,job.timezone,job.anchor,
+    job.status,job.paused,job.queued_at,job.lastRun]));
+}
 
 function boundModel(store: Store, body: Record<string, unknown>): Target {
   const { active, providers } = store.settings();
@@ -77,15 +91,15 @@ export class ScheduledMessages {
   }
 
   list(core: Core, project: string): ScheduledMessage[] {
-    const rows = this.cores[core].store.db.prepare(`SELECT j.id,j.session,s.title AS sessionTitle,j.text,j.due,j.repeat,j.timezone,
-      json_extract(j.provider,'$.name') AS providerName,json_extract(j.provider,'$.model') AS model,
-      CASE WHEN j.paused=1 THEN 'paused' ELSE j.status END AS status,j.error,j.queued_at IS NOT NULL AS queued,
-      m.id AS message,m.session AS resultSession
-      FROM scheduled_messages j JOIN sessions s ON s.id=j.session
-      LEFT JOIN messages m ON m.id=coalesce(
-        (SELECT r.message FROM schedule_runs r WHERE r.schedule=j.id AND r.message IS NOT NULL ORDER BY r.rowid DESC LIMIT 1),j.id)
-      WHERE s.project=? ORDER BY j.due DESC,j.rowid DESC`).all(project) as unknown as (Omit<ScheduledMessage, 'queued'> & { queued: number })[];
-    return rows.map(row => ({ ...row, queued: Boolean(row.queued) }));
+    const rows = this.cores[core].store.db.prepare(jobSelect+' WHERE s.project=? ORDER BY j.due DESC,j.rowid DESC')
+      .all(project) as unknown as (Job & Pick<ScheduledMessage,'sessionTitle'|'sessionMain'|'message'|'resultSession'>)[];
+    return rows.map(row => {
+      const {name,model}=JSON.parse(row.provider) as Target;
+      return { id:row.id, session:row.session, sessionTitle:row.sessionTitle, sessionMain:row.sessionMain, text:row.text,
+        due:row.due, repeat:row.repeat, timezone:row.timezone, providerName:name, model, revision:revision(row),
+        status:row.paused?'paused':row.status, error:row.error, queued:row.queued_at!==null,
+        message:row.message, resultSession:row.resultSession };
+    });
   }
 
   runs(core: Core, project: string, id: string): ScheduleRun[] {
@@ -104,21 +118,28 @@ export class ScheduledMessages {
 
   add(core: Core, project: string, body: Record<string, unknown>) {
     const { store } = this.cores[core];
-    const session = store.getSession(project, nonempty(body.session, 80));
-    const provider = boundModel(store, body);
-    const timing = timingFrom(body);
-    const id = randomUUID();
-    store.db.prepare('INSERT INTO scheduled_messages(id,session,due,text,locale,provider,repeat,timezone,anchor) VALUES(?,?,?,?,?,?,?,?,?)')
-      .run(id, session.id, timing.due, nonempty(body.text, 8000), str(body.locale ?? '', 12), JSON.stringify(provider),
-        timing.repeat, timing.timezone, timing.anchor);
-    return { id };
+    const id=creationId('schedule',project,body.requestId);
+    const text=requiredText(body.text,8000),locale=str(body.locale??'',12);
+    return store.tx(()=>{
+      const session=store.getSession(project,nonempty(body.session,80));
+      const provider=JSON.stringify(boundModel(store,body));
+      const previous=store.db.prepare(jobSelect+' WHERE j.id=? AND s.project=?').get(id,project) as Job|undefined;
+      const timing=timingFrom(body,previous);
+      if(previous){
+        if(previous.session!==session.id||previous.text!==text||previous.locale!==locale||previous.provider!==provider)
+          throw new Problem(409,'schedule_changed');
+      }else store.db.prepare('INSERT INTO scheduled_messages(id,session,due,text,locale,provider,repeat,timezone,anchor) VALUES(?,?,?,?,?,?,?,?,?)')
+        .run(id,session.id,timing.due,text,locale,provider,timing.repeat,timing.timezone,timing.anchor);
+      return {id};
+    });
   }
 
   change(core: Core, project: string, id: string, body: Record<string, unknown>) {
     const { store } = this.cores[core];
     const action = body.action;
-    store.tx(() => {
+    const updated=store.tx(() => {
       const job = findJob(store, project, id);
+      if(body.expectedRevision!==undefined && body.expectedRevision!==revision(job))throw new Problem(409,'schedule_changed');
       if (job.status === 'running') throw new Problem(409, 'changed');
       if (action === 'remove') {
         store.db.prepare('DELETE FROM scheduled_messages WHERE id=?').run(id);
@@ -127,7 +148,7 @@ export class ScheduledMessages {
       if (job.status === 'done') throw new Problem(409, 'changed');
       if (action === 'edit' && job.queued_at === null) {
         const session = store.getSession(project, nonempty(body.session, 80));
-        const text = nonempty(body.text, 8000);
+        const text = requiredText(body.text, 8000);
         const locale = body.locale === undefined ? job.locale : str(body.locale, 12);
         const provider = body.useCurrent === true ? JSON.stringify(boundModel(store, body)) : job.provider;
         const changedTime = body.due !== undefined;
@@ -144,9 +165,10 @@ export class ScheduledMessages {
       } else if (action === 'run' && job.status === 'pending' && !job.paused) {
         if (job.queued_at === null) store.db.prepare('UPDATE scheduled_messages SET queued_at=? WHERE id=?').run(Date.now(), id);
       } else throw new Problem(409, 'changed');
+      return revision(findJob(store,project,id));
     });
     if (action === 'retry' || action === 'run' || action === 'resume') void this.checkCore(core);
-    return { ok: true };
+    return { ok: true, revision:updated };
   }
 
   start() {

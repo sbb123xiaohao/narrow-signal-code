@@ -88,7 +88,7 @@ try {
     ['.message-text', 15], ['.message time', 12], ['.message-copy', 12], ['.session-row', 13],
     ['.usage-summary-grid dt', 12], ['.conversation-location h1', 13], ['.sidebar-new', 13],
     ['#prompt', 15], ['#prompt', 15, '::placeholder'], ['.model-add-control', 13], ['.todo-toggle', 13],
-    ['.message-attachments > span', 12], ['.tool-result > div span', 12],
+    ['.message-attachments > .sent-part', 12], ['.tool-result > div span', 12],
     ['.tool-review-heading span', 12], ['.tool-result pre', 12],
   ];
   for (const [selector, size, pseudo] of textStyles) await measure(selector, size, pseudo);
@@ -224,6 +224,8 @@ try {
   });
   const history = page.locator('.history-search');
   await page.locator('[data-feature=history]').click();
+  assert.equal(await history.locator('input').evaluate(input => input.maxLength), 100);
+  await page.locator('.history-scope input').check();
   await history.locator('input').fill('work history');
   const oldSearch = page.waitForRequest('**/api/history/search?*');
   await history.locator('button').click();
@@ -233,6 +235,7 @@ try {
   await page.locator('.core-switch button').first().click();
   await page.locator('.main-stage[data-core=daily] #prompt').waitFor();
   await page.locator('[data-feature=history]').click();
+  assert.equal(await page.locator('.history-scope input').isChecked(), false);
   await history.locator('input').fill('daily history');
   await history.locator('button').click();
   await page.getByRole('button', { name: /Daily current result/ }).waitFor();

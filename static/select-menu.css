@@ -15,6 +15,15 @@
     opacity: var(--opacity-disabled, .5);
   }
 
+  select > button:has(> selectedcontent) { display: contents; }
+  select > button > selectedcontent {
+    display: block;
+    min-inline-size: 0;
+    overflow: hidden;
+    white-space: nowrap;
+    text-overflow: ellipsis;
+  }
+
   select:where(:not(.project-select-wrap *))::picker-icon {
     box-sizing: border-box;
     flex: none;

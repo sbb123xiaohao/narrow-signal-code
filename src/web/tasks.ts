@@ -2,10 +2,10 @@ import { t } from './i18n.js';
 import { E, btn, dialog, ib, icon, titlebar } from './ui.js';
 import type { SessionView, Task, TaskRun } from '../shared/contracts.js';
 
-function taskRow(task: Task, index: number, total: number, current: boolean, run?: TaskRun) {
-  return `<li class="todo-entry ${current?'todo-current':''}">
+function taskRow(task: Task, index: number, total: number, current: boolean, generating: boolean, run?: TaskRun) {
+  return `<li class="todo-entry ${current?'todo-current':''}" data-revision="${E(task.revision)}">
     <div class="todo-line"><label>
-      <input type="checkbox" data-act="toggle-task" data-v="${E(task.id)}" ${task.done?'checked':''} ${run?'disabled':''}>
+      <input type="checkbox" data-act="toggle-task" data-v="${E(task.id)}" ${task.done?'checked':''} ${run||generating?'disabled':''}>
       <span>${E(task.text)}</span></label>
       <details class="todo-menu">
         <summary aria-label="${E(t('taskActions'))}" title="${E(t('taskActions'))}">${icon('more',15)}</summary>
@@ -30,7 +30,7 @@ export function taskList({ tasks, session, taskRuns }: SessionView, generating: 
       <small>${t(running?'processing':'taskCurrent')}</small><b>${E(current.text)}</b>
       ${running?'':review?btn('task-jump',t('taskReview'),'arrow','btn',review.id):btn('task-run',t('taskRun'),'arrow','btn primary',current.id)}
     </div>`:''}
-    ${tasks.length?'<ul class="tasks task-list">'+tasks.map((task,i)=>taskRow(task,i,tasks.length,task.id===current?.id,inReview.get(task.id))).join('')+'</ul>':'<p class="hint">'+t('noTasks')+'</p>'}`;
+    ${tasks.length?'<ul class="tasks task-list">'+tasks.map((task,i)=>taskRow(task,i,tasks.length,task.id===current?.id,generating,inReview.get(task.id))).join('')+'</ul>':'<p class="hint">'+t('noTasks')+'</p>'}`;
 }
 
 export function taskReview(run: TaskRun) {
@@ -49,7 +49,7 @@ export function taskReview(run: TaskRun) {
 }
 
 export function taskEditor(task: Task) {
-  dialog(titlebar(t('taskEdit'))+`<form id="edit-task" data-task="${E(task.id)}">
+  dialog(titlebar(t('taskEdit'))+`<form id="edit-task" data-task="${E(task.id)}" data-revision="${E(task.revision)}">
     <label class="field"><span>${t('taskPlaceholder')}</span><input name="text" value="${E(task.text)}" maxlength="400" required autofocus></label>
     <div class="dialogactions">${btn('close',t('cancel'),'','btn')}<button class="btn primary">${t('save')}</button></div>
   </form>`);

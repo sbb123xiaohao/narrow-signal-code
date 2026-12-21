@@ -1,4 +1,4 @@
-import { Problem, nonempty, str } from '../shared/contracts.js';
+import { Problem, nonempty, storedText } from '../shared/contracts.js';
 import type { Edit, MergeConflict, MergePreview } from '../shared/contracts.js';
 import { lineDiff, sourceLines } from '../shared/line-diff.js';
 import { digest, FILE_LIMIT, readSource } from './files.js';
@@ -94,7 +94,7 @@ export function previewMerge(root: string, edit: Edit): MergePreview {
 export function resolveMerge(root: string, edit: Edit, body: Record<string, unknown>): Edit {
   const { disk, revision } = mergeRevision(root, edit);
   if (nonempty(body.revision, 64) !== revision) throw new Problem(409, 'merge_stale', edit.path);
-  const after = str(body.content, FILE_LIMIT, 'merge_content');
-  if (after.includes('\0') || Buffer.byteLength(after) > FILE_LIMIT) throw new Problem(400, 'merge_content');
+  const after = storedText(body.content, FILE_LIMIT, 'merge_content');
+  if (Buffer.byteLength(after) > FILE_LIMIT) throw new Problem(400, 'merge_content');
   return { ...edit, before: disk, after };
 }

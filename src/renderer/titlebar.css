@@ -47,6 +47,6 @@
 :root:has(.topbar[data-platform]) .command-palette {
   --palette-top: max(var(--desktop-titlebar-height), min(13dvh, 96px));
   inset-block-start: var(--palette-top);
-  max-block-size: min(342px, calc(100dvh - var(--palette-top) - 12px));
+  max-block-size: min(490px, calc(100dvh - var(--palette-top) - 12px));
 }
 .extension-slot .titlebar-widget { display:block; border:0; padding:0; app-region:no-drag; }

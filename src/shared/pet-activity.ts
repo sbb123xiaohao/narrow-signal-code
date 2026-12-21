@@ -12,7 +12,7 @@ export function ambientDelay(frequency: PetFrequency) {
   return Math.round((low + Math.random() * (high - low)) * 60_000);
 }
 
-// One owner at a time: the workbench, or the detached desktop pet after the workbench closes.
+// One activity timeline drives both the workbench and its floating companion.
 export function petActivity(changed: () => void) {
   let profile: PetAnimation = {};
   let frequency: PetFrequency = 'off';

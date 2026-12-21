@@ -3,19 +3,18 @@
   --motion-slide: cubic-bezier(.22, .9, .28, 1.08);
   --motion-exit: cubic-bezier(.42, 0, .68, .52);
 }
-.intro-built-in .intro-logo {
+.intro-built-in .intro-label {
   letter-spacing: var(--tracking-tight);
-  animation: launch-logo var(--motion-intro) ease both;
+  animation: launch-label var(--motion-intro) ease both;
 }
-.intro-built-in .intro-logo img { filter: grayscale(1); }
-.intro-built-in[data-animation="fade"] .intro-logo { animation-name: launch-fade; }
-.intro-built-in[data-animation="slide"] .intro-logo { animation-name: launch-slide; }
-.intro-built-in[data-animation="zoom"] .intro-logo { animation-name: launch-zoom; }
-.intro-built-in[data-animation="still"] .intro-logo { animation: none; }
+.intro-built-in[data-animation="fade"] .intro-label { animation-name: launch-fade; }
+.intro-built-in[data-animation="slide"] .intro-label { animation-name: launch-slide; }
+.intro-built-in[data-animation="zoom"] .intro-label { animation-name: launch-zoom; }
+.intro-built-in[data-animation="still"] .intro-label { animation: none; }
 @keyframes launch-fade { 0%, 100% { opacity: 0; } 22%, 82% { opacity: 1; } }
 @keyframes launch-slide { 0% { opacity: 0; translate: 0 30px; } 25%, 84% { opacity: 1; translate: 0 0; } 100% { opacity: 0; translate: 0 -16px; } }
 @keyframes launch-zoom { 0% { opacity: 0; scale: .82; } 28%, 84% { opacity: 1; scale: 1; } 100% { opacity: 0; scale: 1.065; } }
-@keyframes launch-logo {
+@keyframes launch-label {
   0% { opacity: 0; transform: translateY(5px); }
   18%, 86% { opacity: 1; transform: none; }
   100% { opacity: 0; transform: none; }
@@ -108,39 +107,28 @@
   animation: reply-arrive var(--motion-slow) var(--motion-enter) both;
 }
 .message-enter.assistant { animation-delay: 55ms; }
+.message-enter.stream-committed { --reply-opacity: .94; --reply-shift: 1px; animation-delay: 0ms; }
 @keyframes reply-arrive {
-  from { opacity: 0; transform: translateY(12px) scale(.995); }
+  from { opacity: var(--reply-opacity, 0); transform: translateY(var(--reply-shift, 12px)) scale(.995); }
   to { opacity: 1; transform: none; }
 }
 .live-message .message-avatar { animation: selection-arrive var(--motion-slow) var(--motion-enter) both; }
-/* Three dots: settle in a row, spin, land in a row, hop back and forth, spin again. */
-.thinking-dots { animation: thinking-spin 4.2s ease-in-out infinite; }
-.thinking-dots i:nth-child(1) { animation: thinking-hop-1 4.2s ease-in-out infinite; }
-.thinking-dots i:nth-child(2) { animation: thinking-hop-2 4.2s ease-in-out infinite; }
-.thinking-dots i:nth-child(3) { animation: thinking-hop-3 4.2s ease-in-out infinite; }
-@keyframes thinking-spin {
-  0%, 12% { rotate: 0deg; }
-  36%, 80% { rotate: 360deg; }
-  100% { rotate: 720deg; }
+.reply-wave i {
+  transform-origin: center;
+  animation: reply-pulse 1.35s ease-in-out infinite;
 }
-@keyframes thinking-hop-1 {
-  0%, 48%, 55%, 66%, 73%, 100% { translate: 0 0; }
-  51.5% { translate: 0 -4px; }
-  69.5% { translate: 0 -4px; }
+.reply-wave i:nth-child(2) { animation-delay: -.17s; }
+.reply-wave i:nth-child(3) { animation-delay: -.34s; }
+.reply-wave i:nth-child(4) { animation-delay: -.51s; }
+.reply-wave i:nth-child(5) { animation-delay: -.68s; }
+@keyframes reply-pulse {
+  0%, 100% { transform: scaleY(.42); }
+  48% { transform: scaleY(1); }
 }
-@keyframes thinking-hop-2 {
-  0%, 52%, 59%, 63%, 70%, 100% { translate: 0 0; }
-  55.5% { translate: 0 -4px; }
-  66.5% { translate: 0 -4px; }
-}
-@keyframes thinking-hop-3 {
-  0%, 56%, 63%, 100% { translate: 0 0; }
-  59.5% { translate: 0 -4px; }
-}
-.status-shimmer { animation: status-shimmer 1.8s linear infinite; }
-@keyframes status-shimmer {
-  from { background-position: -40% 50%; }
-  to { background-position: 140% 50%; }
+.reply-phrase, #reply-activity:not([hidden]), .jump-latest { animation: reply-fade var(--motion-slow) var(--motion-enter) both; }
+@keyframes reply-fade {
+  from { opacity: 0; transform: translateY(3px); }
+  to { opacity: 1; transform: none; }
 }
 .send-group .send-button { animation: send-arrive var(--motion-slow) var(--motion-slide) both; }
 @keyframes send-arrive {
@@ -179,10 +167,10 @@
 .app-frame, .main-stage, .sidebar, .topbar, .composer, .todo-dock, .prefpage {
   transition: background-color var(--motion-slow) var(--motion-enter), border-color var(--motion-base) var(--motion-enter), box-shadow var(--motion-base) var(--motion-enter);
 }
-.file-folder > summary > svg:first-child, :is(.general-connections,.agent-audit) > summary svg:last-child, .search-setup .setup-status svg {
+.file-folder > summary > svg:first-child, :is(.general-connections,.agent-audit) > summary svg:last-child {
   transition: transform var(--motion-base) var(--motion-enter);
 }
-.general-connections > summary, .search-setup .setup-status, .rail-button, .agent-trigger {
+.general-connections > summary, .rail-button, .agent-trigger {
   transition: color var(--motion-fast) ease-out, background-color var(--motion-fast) ease-out;
 }
 .release-message, .git-confirm, .git-preview, .git-columns > section:first-child, .agent-dialog > .agent-queued {
@@ -213,7 +201,7 @@
 .todo-menu[open] .todo-menu-items { animation: page-arrive var(--motion-slow) var(--motion-enter); }
 .loading-dot { animation: selection-arrive var(--motion-loop) ease-in-out infinite alternate; }
 @supports selector(details::details-content) and (interpolate-size: allow-keywords) {
-  :is(.file-folder,.file-review,.diff-full,.personal-section,.word-send,.general-connections,.search-setup,
+  :is(.file-folder,.file-review,.diff-full,.personal-section,.word-send,.general-connections,
       .model-advanced,.plugin-developer-actions,.customization-section,.agent-audit,.agent-report details,
       .message-details,.usage-summary,.context-memory,.merge-result,.plugin-call)::details-content {
     opacity: 0; overflow: clip; block-size: 0; interpolate-size: allow-keywords;
@@ -279,10 +267,8 @@
   *, *::before, *::after, .feature-dialog::backdrop {
     animation: none !important; transition: none !important; scroll-behavior: auto !important;
   }
-  .status-shimmer { color: var(--muted); background: none; -webkit-text-fill-color: currentColor; }
 }
 :root[data-motion="off"] *, :root[data-motion="off"] *::before, :root[data-motion="off"] *::after,
 :root[data-motion="off"] .feature-dialog::backdrop {
   animation: none !important; transition: none !important; scroll-behavior: auto !important;
 }
-:root[data-motion="off"] .status-shimmer { color: var(--muted); background: none; -webkit-text-fill-color: currentColor; }

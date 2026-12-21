@@ -1,4 +1,4 @@
-import { selectContent } from './select-content.js';
+import { selectContent } from '../web/select-content.js';
 import { createMemo, For, Show } from 'solid-js';
 import { SlidersHorizontal } from 'lucide-solid';
 import { effortOptions, selectedEffort } from '../shared/reasoning.js';

@@ -1,0 +1,22 @@
+{
+  "format": "nuvora-plugin-v1",
+  "id": "cache-gateway",
+  "name": "Cache-aware model gateway · 模型缓存统计",
+  "version": "1.0.2",
+  "description": "Lists models in the composer and calls a custom /generate endpoint with cache counters and native actions. 从对话框选择网关模型，仅统计网关明确返回的缓存读取量。需配套的 /models 和 /generate 接口。",
+  "modes": [
+    "chat",
+    "plan",
+    "build"
+  ],
+  "tools": [],
+  "runtime": {
+    "model": {
+      "protocol": "compatible",
+      "path": "/generate",
+      "modelsPath": "/models",
+      "response": "json",
+      "code": "if (args.phase === 'models') return args.body.names;\nif (args.phase === 'request') {\n  const body = {model: args.model, system: args.system, messages: args.inputs, tools: args.tools};\n  if (args.toolChoice) body.tool_choice = args.toolChoice;\n  if (args.promptCache && args.cacheKey) body.cache_key = args.cacheKey;\n  return {body};\n}\nconst {answer, actions, usage} = args.body;\nconst frame = {text: answer || '', calls: actions || []};\nif (usage) {\n  frame.input = usage.input;\n  frame.output = usage.output;\n  if (usage.read != null)\n    frame.cache = {read: usage.read, write: usage.write ?? 0};\n}\nreturn frame;"
+    }
+  }
+}

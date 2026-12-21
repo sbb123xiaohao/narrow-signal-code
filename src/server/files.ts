@@ -1,7 +1,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { createHash, randomUUID } from 'node:crypto';
-import { Problem } from '../shared/contracts.js';
+import { Problem, isPlainText } from '../shared/contracts.js';
 import type { Edit, Overview, FileEntry } from '../shared/contracts.js';
 import { syncDirectory } from './durable.js';
 
@@ -22,7 +22,7 @@ function inside(root: string, full: string) {
   return rel !== '..' && !rel.startsWith('..' + path.sep) && !path.isAbsolute(rel);
 }
 export function isWorkspacePath(relative: string): boolean {
-  return typeof relative === 'string' && relative.length <= 500 && !path.isAbsolute(relative) &&
+  return typeof relative === 'string' && relative.length <= 500 && isPlainText(relative) && !path.isAbsolute(relative) &&
     relative.split('/').every(part => !invalidPart(part) && (!isPrivate(part) || allowedHidden.has(part)));
 }
 
@@ -40,11 +40,13 @@ export function checkedPath(root: string, rel: string): string {
   if (!isWorkspacePath(rel)) throw new Problem(400, 'invalid_path');
   root = workspaceRoot(root);
   let dest = root;
-  for (const part of rel.split('/')) {
+  const parts = rel.split('/');
+  for (const [index,part] of parts.entries()) {
     dest = path.join(dest, part);
     const stat = fs.lstatSync(dest, { throwIfNoEntry: false });
     if (!stat) continue;
     if (stat.isSymbolicLink() || (!stat.isDirectory() && !stat.isFile())) throw new Problem(403, 'invalid_path');
+    if (stat.isFile() && index < parts.length-1) throw new Problem(409,'file_changed',rel);
     // Node's JS realpath walks every ancestor for every segment on Windows.
     // The native result also exposes short names and redirected components.
     if (process.platform === 'win32' ? path.relative(dest, fs.realpathSync.native(dest))

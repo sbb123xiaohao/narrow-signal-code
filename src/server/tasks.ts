@@ -1,9 +1,10 @@
-import { Problem, nonempty } from '../shared/contracts.js';
+import { Problem, nonempty, requiredText } from '../shared/contracts.js';
 import type { Edit, Task, TaskRun } from '../shared/contracts.js';
 import type { Store } from './store.js';
 import { checkTaskEditRejection } from './edits.js';
+import { historyStart } from './context-budget.js';
 
-type TaskInput = { action?: unknown; id?: unknown; text?: unknown; done?: unknown; enabled?: unknown };
+type TaskInput = { action?: unknown; id?: unknown; text?: unknown; done?: unknown; enabled?: unknown; expectedRevision?:unknown };
 export type TaskAttempt = { task: Task; previousRun: string | undefined };
 
 function setCurrent(store: Store, session: string, value: string | null) {
@@ -33,14 +34,27 @@ export function prepareAttempt(store: Store, session: string, id: string): TaskA
   return {task,previousRun};
 }
 
-export function previousAttemptContext(store: Store, task: Task) {
-  const run = store.db.prepare(`SELECT r.id,r.status,r.blocked FROM task_runs r JOIN messages m ON m.id=r.id
-    WHERE r.task=? ORDER BY m.rowid DESC LIMIT 1`).get(task.id);
+export function previousAttemptContext(store:Store,task:Task,current?:string,historyTurns?:number) {
+  if (historyTurns===0) return '';
+  // task_runs points at the final reply. Earlier steps in the same attempt
+  // hold the actual file reviews and tool outcomes. Do not reuse the live
+  // attempt here, since the loop already delivers its receipts directly.
+  const run = store.db.prepare(`SELECT r.id,r.status,r.blocked,s.run,s.step FROM task_runs r JOIN messages m ON m.id=r.id
+    LEFT JOIN agent_steps s ON s.message=r.id WHERE r.task=? AND m.session=? AND (s.run IS NULL OR s.run IS NOT ?)
+    ORDER BY m.rowid DESC LIMIT 1`).get(task.id,task.session,current??null);
   if (!run) return '';
-  const fileReviews = store.db.prepare(`SELECT path,status FROM edits WHERE message=?
-    ORDER BY rowid LIMIT 12`).all(run.id);
-  const toolReviews = store.db.prepare('SELECT plugin,tool,status,error FROM plugin_calls WHERE message=? ORDER BY rowid').all(run.id);
-  return 'Previous run of this TODO (review outcomes, up to 12 file proposals):\n'+JSON.stringify({
+  let messages=run.run ? store.db.prepare('SELECT message FROM agent_steps WHERE run=? AND step<=? ORDER BY step')
+    .all(run.run,run.step).map(item=>String(item.message)) : [String(run.id)];
+  if (historyTurns!==undefined) {
+    const history=store.history(task.session,false,false,true);
+    const visible=new Set(history.slice(historyStart(history,historyTurns)).map(row=>row.id));
+    messages=messages.filter(id=>visible.has(id));
+  }
+  if (!messages.length) return '';
+  const where=' WHERE session=? AND message IN ('+messages.map(()=>'?').join(',')+') ORDER BY rowid DESC LIMIT 12';
+  const fileReviews=store.db.prepare('SELECT path,status FROM edits'+where).all(task.session,...messages).reverse();
+  const toolReviews=store.db.prepare('SELECT plugin,tool,status,error FROM plugin_calls'+where).all(task.session,...messages).reverse();
+  return 'Previous run of this TODO (quoted outcomes, up to 12 recent files and 12 operations):\n'+JSON.stringify({
     status:run.status, skippedProposals:run.blocked, fileReviews, toolReviews,
   });
 }
@@ -73,6 +87,8 @@ export function changeTask(store: Store, session: string, input: TaskInput) {
     } else {
       const id = nonempty(input.id,80);
       const task = getTask(store,session,id);
+      if (input.expectedRevision!==undefined && input.expectedRevision!==task.revision)
+        throw new Problem(409,'task_changed');
       if (action === 'select') {
         if (task.done) throw new Problem(409,'task_changed');
         setCurrent(store,session,id);
@@ -86,10 +102,12 @@ export function changeTask(store: Store, session: string, input: TaskInput) {
       } else {
         if (activeRun(store,id)) throw new Problem(409,'task_review_required');
         if (action === 'edit') {
-          const text = nonempty(input.text,400);
-          store.db.prepare('UPDATE tasks SET text=?,revision=revision+1 WHERE id=? AND text<>?').run(text,id,text);
+          const text = requiredText(input.text,400);
+          const changed=store.db.prepare('UPDATE tasks SET text=?,revision=revision+1 WHERE id=? AND text<>?').run(text,id,text);
+          return {ok:true,revision:task.revision+Number(changed.changes)};
         } else if (action === 'toggle') {
-          const done = Number(input.done===true);
+          if (typeof input.done !== 'boolean') throw new Problem(400,'invalid_input');
+          const done = Number(input.done);
           store.db.prepare('UPDATE tasks SET done=?,revision=revision+1 WHERE id=? AND done<>?').run(done,id,done);
           if (done) store.db.prepare('UPDATE sessions SET task_current=NULL WHERE id=? AND task_current=?').run(session,id);
         } else if (action === 'remove') {

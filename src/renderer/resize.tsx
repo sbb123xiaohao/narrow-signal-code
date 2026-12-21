@@ -1,3 +1,4 @@
+import { viewPreferences } from '../web/view-preferences.js';
 import { onCleanup } from 'solid-js';
 
 export function ResizeHandle(props: {
@@ -8,7 +9,7 @@ export function ResizeHandle(props: {
   const update = (width: number) => {
     const value = Math.max(props.min, Math.min(props.max, Math.round(width)));
     props.change(value);
-    localStorage.setItem('nuvora.' + props.storage, String(value));
+    viewPreferences.setItem('nuvora.' + props.storage, String(value));
   };
   onCleanup(() => release?.());
   return <div class={'resize-handle' + (props.reverse ? ' resize-left' : '')} role="separator" tabindex={0}
@@ -21,20 +22,29 @@ export function ResizeHandle(props: {
       if (event.key === 'Home') { event.preventDefault(); update(props.min); }
       if (event.key === 'End') { event.preventDefault(); update(props.max); }
     }} onPointerDown={event => {
-      if (event.button !== 0) return;
+      if (event.button !== 0 || !event.isPrimary) return;
       event.preventDefault(); release?.();
+      const handle = event.currentTarget, pointer = event.pointerId;
       const initial = props.value(), x = event.clientX;
-      const move = (next: PointerEvent) => update(initial + (next.clientX - x) * (props.reverse ? -1 : 1));
+      handle.setPointerCapture(pointer);
+      const drag = new AbortController();
+      const options = { signal: drag.signal };
+      const move = (next: PointerEvent) => {
+        if (next.pointerId === pointer) update(initial + (next.clientX - x) * (props.reverse ? -1 : 1));
+      };
+      const end = (next: PointerEvent) => {
+        if (next.pointerId === pointer) release?.();
+      };
       release = () => {
-        document.removeEventListener('pointermove', move);
-        document.removeEventListener('pointerup', end);
-        document.removeEventListener('pointercancel', end);
+        drag.abort();
+        if (handle.hasPointerCapture(pointer)) handle.releasePointerCapture(pointer);
         document.documentElement.classList.remove('resizing'); release = undefined;
       };
-      const end = () => release?.();
       document.documentElement.classList.add('resizing');
-      document.addEventListener('pointermove', move);
-      document.addEventListener('pointerup', end);
-      document.addEventListener('pointercancel', end);
+      handle.addEventListener('pointermove', move, options);
+      handle.addEventListener('pointerup', end, options);
+      handle.addEventListener('pointercancel', end, options);
+      handle.addEventListener('lostpointercapture', end, options);
+      window.addEventListener('blur', release, options);
     }} />;
 }

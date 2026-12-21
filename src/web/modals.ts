@@ -1,4 +1,5 @@
 import { pluginLabels } from '../shared/plugin-labels.js';
+import { fitSelects } from './select-content.js';
 import { bindPreferenceSearch, revealPreference } from './preference-search.js';
 import { runtimeSettings } from './runtime-settings.js';
 import { themePicker } from './theme-picker.js';
@@ -6,6 +7,7 @@ import {t,lang,languages} from './i18n.js';
 import {E,api,btn,core,count,daily,date,dialog,ib,icon,modal,opts,projectId,titlebar,toast,sessionName} from './ui.js';
 import {getBoot,getOver,getView,provider,workspace,type WorkspaceBoot} from './state.js';
 import {modelKeySource,modelProfileLabel,newModelDraft,type ModelDraft} from './model-drafts.js';
+import {searchServices, type SearchSettings} from '../shared/web-search.js';
 import {pref,hasBg} from './appearance.js';
 import {desktopPetSettings,personalization,readDesktopPetVisibility,readStartup} from './personalization.js';
 import {loadCatalog,modelCatalogLoaded,modelServices,officialModelConnections,type ModelService} from './model-catalog.js';
@@ -92,6 +94,7 @@ export function updateModelEfforts(form:HTMLFormElement) {
   const levels=effortOptions(model);
   const chosen=selectedEffort({...model,effort:select.value as ReasoningEffort});
   select.innerHTML=opts(levels.map(level=>[level,t('effort_'+level)]),chosen);
+  fitSelects(form);
   select.disabled=levels.length===1;
 }
 function models(){
@@ -183,6 +186,7 @@ export async function refreshWslSettings(button: HTMLElement | undefined, result
   const selection=row.querySelector<HTMLSelectElement>('select[name="wslDistro"]')?.value;
   const focused=document.activeElement===button;
   row.innerHTML=wslConnectionFields(connections,selection);
+  fitSelects(row);
   if(focused)row.querySelector<HTMLElement>(`[data-act="${button?.dataset.act}"]`)?.focus();
   return true;
 }
@@ -212,6 +216,7 @@ function bindWorkConnections(details: HTMLDetailsElement) {
           <select name="sandboxMode">${opts(sandboxModes.map(mode=>[mode,sandboxModeLabel(mode)]),workBoot.settings.sandboxMode??'auto')}</select>
         </label>`:''}
         ${sandbox?`<p class="hint preference-row" data-sandbox-status role="status">${E(sandboxSummary(sandbox))}</p>`:''}`;
+      fitSelects(row);
       restoreGeneral(row);
       const status=row.querySelector<HTMLElement>('[data-sandbox-status]');
       if (status) {
@@ -229,8 +234,48 @@ function bindWorkConnections(details: HTMLDetailsElement) {
   });
 }
 
+let searchSettings: SearchSettings | undefined;
+
+function webSearchSettings() {
+  const state = searchSettings ?? getBoot().webSearch;
+  const current = state?.choice ?? 'auto';
+  const active = state?.active;
+  const currentOverview = workspace().overview();
+  const runner = currentOverview?.plugins.find(row => row.enabled && row.manifest.id === currentOverview.runtimePlugins?.tools);
+  const custom = runner?.manifest.runtime?.tools?.targets?.includes('search') ? runner.manifest.name : undefined;
+  const status = custom ? t('searchOverride').replace('{plugin}', () => custom) :
+    active ? t('searchUsing').replace('{provider}',searchServices[active]) : t(current === 'brave' ? 'searchKey' : 'searchNeedsSetup');
+  const row = (value:string, title:string, hint:string) =>
+    `<label class="search-service">
+      <input type="radio" name="choice" value="${value}" ${value===current?'checked':''}>
+      <span class="preference-label"><strong>${E(title)}</strong><small>${E(t(hint))}</small></span>
+    </label>`;
+  return `<form id="search-service-form" class="preferences-form" autocomplete="off">
+    <div class="preferences-page-heading"><h3>${E(t('webSearchTool'))}</h3></div>
+    <section class="preferences-section">
+      <p class="search-connection" role="status">${icon('search',17)}<span>${E(status)}</span></p>
+      <fieldset class="search-services">
+        <legend>${E(t('searchProvider'))}</legend>
+        ${row('auto',t('searchPlan'),'searchPlanHint')}
+        ${row('exa',searchServices.exa,'searchExaHint')}
+        ${row('brave',searchServices.brave,'searchBraveHint')}
+      </fieldset>
+      <div class="brave-secret">
+        ${field('searchKey',input('key','','password','autocomplete="off" maxlength="512" spellcheck="false" placeholder="'+E(state?.hasBraveKey?t('keyPresent'):'••••••')+'"'))}
+        <p class="hint">${E(t(state?.persistent?'searchProtected':'searchMemory'))}</p>
+      </div>
+      ${active!=='chatgpt'?btn('search-plan',t('searchPlanAction'),'shield','btn search-plan-action'):''}
+    </section>
+    <div class="search-privacy">${icon('shield',16)}<p class="hint">${E(t('searchPrivacy'))}</p></div>
+    <footer class="preferences-save">
+      <button class="btn primary" type="submit">${icon('check',16)}${E(t('save'))}</button>
+      ${state?.hasBraveKey?`<button class="btn danger" type="submit" value="forget" formnovalidate>${E(t('searchForget'))}</button>`:''}
+    </footer>
+  </form>`;
+}
+
 function general(){
-  const {connections,settings,webSearchAvailable}=getBoot();
+  const {connections,settings}=getBoot();
   const clouds=settings.cloudConnections??[];
   const activeCloud=settings.activeCloudId??'';
   const theme = pref('theme');
@@ -255,11 +300,7 @@ function general(){
       <h4>${E(t('preferencesChat'))} · ${E(t(daily?'dailyCore':'workCore'))}</h4>
       <div class="preference general-group">
         ${check('trim',getBoot().settings.trim,'trim','context','trimHelp')}
-        ${webSearchAvailable?'':`<details class="search-setup">
-          <summary class="preference-row" data-search-setup><span>${icon('search',17)}${E(t('webSearchTool'))}</span>
-            <span class="setup-status">${E(t('webSearchConnect'))}${icon('chev',15)}</span></summary>
-          <p class="hint">${E(t('webSearchSetup'))}</p>
-        </details>`}
+
       </div>
     </section>
     <details class="preferences-section general-connections">
@@ -298,10 +339,15 @@ function skills(){
     ${entries ? `<ul class="skill-list">${entries}</ul>` : `<p class="plugin-empty">${icon('book',22)}${E(t('noInstalledSkills'))}</p>`}`;
 }
 function plugins(){
-  const entries = getOver().plugins.map(({manifest, enabled}) => `<li class="skillitem"><span><b>${E(manifest.name)}</b>
-    <code>${E(manifest.id)} · ${E(manifest.version)}</code><small class="plugin-capabilities">${E(pluginLabels(manifest,t))}</small></span><small class="plugin-status ${enabled?'on':''}">${E(t(enabled?'pluginEnabled':'pluginDisabled'))}</small></li>`).join('');
+  const entries = getOver().plugins.map(({manifest, enabled}) => `<li class="skillitem plugin-setting">
+    <span><b>${E(manifest.name)}</b>
+      <small class="plugin-capabilities">${E(pluginLabels(manifest,t))} · ${E(manifest.version)}</small>
+      ${manifest.description ? `<small>${E(manifest.description)}</small>` : ''}</span>
+    ${btn(enabled?'plugin-disable':'plugin-enable',t(enabled?'pluginDisable':'pluginEnable'),'',enabled?'btn':'btn primary',manifest.id)}
+    </li>`).join('');
   return `<div class="preferences-page-heading extension-heading"><h3>${E(t('plugins'))}</h3>
     <div class="actions">${btn('plugin-list',t('pluginManage'),'plugin','btn primary')}</div></div>
+    <p class="hint">${E(t('pluginSelectionHelp'))}</p>
     ${entries ? `<ul class="skill-list">${entries}</ul>` : `<p class="plugin-empty">${icon('plugin',22)}${E(t('noPlugins'))}</p>`}`;
 }
 function sync(){
@@ -381,6 +427,7 @@ const preferencePages = [
   { id:'personalization', icon:'appearance', render:personalization },
   { id:'desktopPet', icon:'pet', render:desktopPetSettings },
   { id:'models', icon:'model', render:models },
+  { id:'webSearchTool', icon:'search', render:webSearchSettings },
   { id:'skills', icon:'skill', render:skills, needsProject:true },
   { id:'plugins', icon:'plugin', render:plugins, needsProject:true },
   { id:'runtime', icon:'blocks', render:runtimeSettings, needsProject:true },
@@ -403,12 +450,17 @@ export async function settings(tab='models',chooseService=false,searchTarget?:st
   const ticket=++settingsTicket;
   const target=core, project=projectId;
   section=tab;candidate=null;selectedService=chooseService?'':null;
-  loadingSection=['sync','personalization'].includes(tab)||(tab==='desktopPet'&&window.nuvoraWindow?.desktopPetVisible)||
+  searchSettings=undefined;
+  loadingSection=['sync','personalization','webSearchTool'].includes(tab)||(tab==='desktopPet'&&window.nuvoraWindow?.desktopPetVisible)||
     (tab==='models'&&!modelCatalogLoaded())?tab:'';
   paintSettings();
   const current=()=>ticket===settingsTicket&&target===core&&project===projectId&&modal.open&&modal.dataset.layout==='preferences'&&section===tab;
   if(loadingSection){
     try{
+      if(tab==='webSearchTool'){
+        const status = await api<SearchSettings>('web-search');
+        if (current()) searchSettings = status;
+      }
       if(tab==='sync')await updateRemote(current);
       if(tab==='personalization')await readStartup();
       if(tab==='desktopPet')await readDesktopPetVisibility();
@@ -425,7 +477,7 @@ export async function settings(tab='models',chooseService=false,searchTarget?:st
 }
 const navGroups = [
   { labelKey: 'preferencesInterface', ids: ['general', 'personalization', 'desktopPet', 'shortcuts'] },
-  { labelKey: 'preferencesAI', ids: ['models', 'skills', 'plugins', 'runtime'] },
+  { labelKey: 'preferencesAI', ids: ['models', 'webSearchTool', 'skills', 'plugins', 'runtime'] },
   { labelKey: 'preferencesAccess', ids: ['permissions', 'sync'] },
 ];
 
@@ -451,7 +503,6 @@ export function paintSettings() {
   const samePage=modal.open && modal.dataset.page===section && modal.dataset.layout==='preferences';
   const search=samePage ? modal.querySelector<HTMLInputElement>('#preferences-search')?.value : '';
   const expanded=samePage && modal.querySelector('.general-connections[open]');
-  const searchExpanded=samePage && modal.querySelector('.search-setup[open]');
   const selected = preferencePages.find(page => page.id===section) ?? preferencePages[0];
   const pageMap = new Map(preferencePages.map(page => [page.id, page]));
   const navigation = navGroups.map(group => {
@@ -494,7 +545,6 @@ export function paintSettings() {
   const form=modal.querySelector<HTMLFormElement>('#general-form');
   if(form) {
     restoreGeneral(form);
-    if (searchExpanded) form.querySelector('.search-setup')?.setAttribute('open', '');
     form.addEventListener('change',event=>{
       const el=event.target;
       if(!(el instanceof HTMLSelectElement || el instanceof HTMLInputElement) ||
@@ -508,6 +558,10 @@ export function paintSettings() {
     if (expanded) connections.open=true;
   }
   bindPreferenceSearch(modal,search);
+}
+export async function searchPlanSetup() {
+  await settings('models',true);
+  if (section==='models' && modal.open && modal.dataset.page==='models') selectModelService(chatGptService);
 }
 export function addProvider(){
   candidate=null;
@@ -615,6 +669,7 @@ export async function discover(){
   const draft=candidate??provider();
   const model=String(new FormData(form).get('model')??'');
   form.querySelector<HTMLSelectElement>('#service-model')!.innerHTML=modelChoices(service,{...draft,model},data.models);
+  fitSelects(form);
   form.querySelector('#model-discovery-count')!.textContent=t('discoveredModels')+' · '+count(data.models.length);
 }
 export async function startTotp(){
@@ -633,8 +688,8 @@ export function dialogProject(returnTo=''){
   dialog(titlebar(t('pickProject'))+projectPicker(returnTo));
 }
 export function renameSession(){
-  const {title,main}=getView().session;
-  dialog(titlebar(t('sessionRename'))+`<form id="rename-session">
+  const {title,main,id}=getView().session;
+  dialog(titlebar(t('sessionRename'))+`<form id="rename-session" data-session="${E(id)}" data-original="${E(JSON.stringify(title))}">
     ${field('sessionName',input('title',title,'text','required autofocus maxlength="120" placeholder="'+E(sessionName({title:'',main}))+'"'))}
     ${save()}</form>`);
 }

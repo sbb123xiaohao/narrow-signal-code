@@ -86,7 +86,7 @@ export function desktopPet(directory: string, openChat: () => void, onError: (er
   function publish() {
     if (!pet || pet.isDestroyed() || !loaded) return;
     updateBounds();
-    pet.webContents.send('desktop-pet:render', {...appearance, standalone: !host});
+    pet.webContents.send('desktop-pet:render', appearance);
   }
 
   function setVisible(visible: boolean) {
@@ -99,7 +99,7 @@ export function desktopPet(directory: string, openChat: () => void, onError: (er
   }
 
   function reconcile() {
-    if (disposed || !ready || !preference.visible) {
+    if (disposed || !ready || !host || host.isDestroyed() || !preference.visible) {
       rememberPosition();
       if (pet && !pet.isDestroyed()) pet.destroy();
       return;
@@ -127,16 +127,19 @@ export function desktopPet(directory: string, openChat: () => void, onError: (er
       return frame && frame === contents.mainFrame && frame.url === page.href;
     };
     contents.ipc.on('desktop-pet:ready', event => {
-      if (!trusted(event)) return;
+      if (!trusted(event) || !host || host.isDestroyed() || pet !== window) return;
       loaded = true;
       publish();
-      window.setAlwaysOnTop(true);
       if (process.platform === 'linux' && process.env.XDG_SESSION_TYPE === 'wayland') window.show();
       else window.showInactive();
+      // Windows can leave a transparent floating window without WS_EX_TOPMOST.
+      // Use the first level that sets it, keeping the pet inside the work area.
+      if (process.platform === 'win32') window.setAlwaysOnTop(true, 'pop-up-menu');
+      else window.setAlwaysOnTop(true);
     });
     contents.ipc.on('desktop-pet:action', (event, action: unknown) => {
-      if (!trusted(event)) return;
-      if (isGesture(action) && host && !host.isDestroyed()) host.webContents.send('desktop-pet:touch', action);
+      if (!trusted(event) || !host || host.isDestroyed() || pet !== window) return;
+      if (isGesture(action)) host.webContents.send('desktop-pet:touch', action);
       if (action === 'chat') openChat();
       if (action === 'hide') window.close();
       if (action === 'quit') app.quit();
@@ -145,6 +148,7 @@ export function desktopPet(directory: string, openChat: () => void, onError: (er
       clearTimeout(savePosition);
       savePosition = setTimeout(rememberPosition, 300);
     });
+    if (process.platform === 'win32') window.on('moved', () => updateBounds(true));
     window.on('close', event => {
       rememberPosition();
       if (disposed) return;
@@ -169,9 +173,11 @@ export function desktopPet(directory: string, openChat: () => void, onError: (er
       window.once('closed', () => {
         if (host !== window) return;
         host = undefined;
-        // Timers in the workbench no longer run once its window is closed.
-        appearance = {...appearance, activeIdle:false, state:appearance.resting ? 'rest' : 'idle', message:''};
-        if (!disposed) publish();
+        // Destroy the companion without changing the user's visibility preference.
+        // Otherwise the extra window keeps Electron alive after the workbench closes.
+        ready = false;
+        reconcile();
+        appearance = fallback;
       });
       const contents = window.webContents;
       const trusted = (event: FrameEvent) => {

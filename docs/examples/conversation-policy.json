@@ -1,0 +1,14 @@
+{
+  "format": "nuvora-plugin-v1",
+  "id": "conversation-policy",
+  "name": "会话策略示例 · Conversation policy",
+  "version": "1.0.0",
+  "description": "可分别选用标题排序、图片二进制存储和手动任务优先。Choose title order, binary images or manual jobs first independently.",
+  "modes": ["chat", "plan", "build"],
+  "tools": [],
+  "runtime": {
+    "session": { "order": "title" },
+    "storage": { "images": "binary" },
+    "scheduler": { "order": "manual-first" }
+  }
+}

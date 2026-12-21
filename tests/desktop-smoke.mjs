@@ -50,6 +50,10 @@ try{
   },chosenRoot);
   await showNavigation();
   await page.locator('.project-picker .project-add').click();
+  // The folder picker already has a prompt. Wait for the selected project's
+  // view to replace it and finish closing the narrow navigation drawer.
+  await page.locator('.app-frame:not(.nav-open) .project-crumb')
+    .filter({hasText:path.basename(chosenRoot)}).waitFor({state:'attached'});
   await page.locator('#prompt').waitFor();
   const selected=await get('work');assert.notEqual(selected.project.id,daily.project.id);
   assert.equal(selected.project.root,await fs.realpath(chosenRoot));assert.deepEqual(await fs.readdir(chosenRoot),[]);
@@ -140,7 +144,7 @@ try{
   await showNavigation();
   await page.locator('[data-feature=preferences]').click();
   await page.locator('#modal .preftab[data-v=desktopPet]').click();
-  await page.locator('#pet-source').selectOption('pocket-cat');
+  assert.match(await page.locator('#pet-source').inputValue(), /\.pocket-cat$/);
   await page.locator('.pet-preview signal-pet img').waitFor();
   await page.locator('[data-act=pet-preview][data-v=thinking]').click();
   await page.locator('.pet-preview signal-pet[data-state=thinking]').waitFor();
@@ -170,26 +174,38 @@ try{
   if (process.platform !== 'linux') assert.equal(petWindow.top,true);
   await page.locator('[data-act=companion-action][data-v=hello]').click();
   await pet.locator('signal-pet[data-state=hello] img').waitFor();
-  const mainClosed=page.waitForEvent('close');
-  await app.evaluate(({BrowserWindow})=>BrowserWindow.getAllWindows().find(window=>window.webContents.getURL().startsWith('http:')).close());
-  await mainClosed;
-  assert.equal(pet.isClosed(),false);
-  await pet.locator('signal-pet[data-state=idle] img').waitFor();
-  await pet.locator('.signal-head').click();
-  await pet.locator('signal-pet[data-state=pat]').waitFor();
-  const openPetChat=app.waitForEvent('window');
+  await page.locator('[data-act=companion-chat]').click();
+  await page.locator('#prompt:focus').waitFor();
+  await page.locator('#prompt').fill('Keep my draft');
+  const core=await page.locator('.app-frame').getAttribute('data-core');
+  const before=await get(core);
+  const chat=page.locator('#prompt');
+  await page.locator('.topbar-start').click();
   await pet.locator('#chat').click();
-  const petChat=await openPetChat;
-  await petChat.locator('.app-frame[data-core=daily]').waitFor();
-  await petChat.getByRole('heading',{name:'桌面伙伴',exact:true}).waitFor();
-  const petClosed=pet.waitForEvent('close');
+  await page.locator('#prompt:focus').waitFor();
+  assert.equal(await chat.inputValue(),'Keep my draft');
+  assert.equal(await page.locator('.app-frame').getAttribute('data-core'),core);
+  assert.deepEqual((await get(core)).sessions,before.sessions);
+  const hidden=pet.waitForEvent('close');
   await pet.locator('#hide').click();
-  await petClosed;
-  assert.equal(JSON.parse(await fs.readFile(path.join(profile,'profile','desktop-pet.json'),'utf8')).visible,false);
-  assert.equal(petChat.isClosed(),false);
-  // Finish the reopened chat's connections before restarting with the same profile.
-  await petChat.close();
-  await app.close();
+  await hidden;
+  const savedPet=async()=>JSON.parse(await fs.readFile(path.join(profile,'profile','desktop-pet.json'),'utf8'));
+  assert.equal((await savedPet()).visible,false);
+  assert.equal(page.isClosed(),false);
+  await showNavigation();
+  await page.locator('[data-feature=preferences]').click();
+  await page.locator('#modal .preftab[data-v=desktopPet]').click();
+  const reopened=app.waitForEvent('window');
+  await page.locator('[data-act=personal-desktop-pet]').check();
+  const floating=await reopened;
+  await floating.locator('signal-pet img').waitFor();
+  await page.keyboard.press('Escape');
+  const closing=[page.waitForEvent('close'),floating.waitForEvent('close')];
+  if(process.platform!=='darwin')closing.push(app.waitForEvent('close',{timeout:12000}));
+  await app.evaluate(({BrowserWindow})=>BrowserWindow.getAllWindows().find(window=>window.webContents.getURL().startsWith('http:')).close());
+  await Promise.all(closing);
+  assert.equal((await savedPet()).visible,true);
+  if(process.platform==='darwin')await app.close();
   app=undefined;
   occupiedPort=http.createServer((_req,res)=>res.end());
   await new Promise((resolve,reject)=>{
@@ -201,12 +217,16 @@ try{
   await restarted.locator('#welcome-dialog[open]').waitFor();
   await restarted.locator('.welcome-actions > button').click();
   await restarted.locator('#prompt').waitFor();
+  await restarted.waitForFunction(()=>window.nuvoraWindow.desktopPetVisible());
+  const restoredPet=app.windows().find(window=>window.url().endsWith('/desktop-pet/index.html'));
+  assert.ok(restoredPet);
+  await restoredPet.locator('signal-pet img').waitFor();
   assert.equal(await restarted.locator('.search-shortcut').getAttribute('aria-keyshortcuts'),paletteBinding);
   await restarted.locator('.topbar-start').click();
   await restarted.keyboard.press(modifier+'+Shift+k');
   await restarted.locator('.command-palette[open]').waitFor();
   console.log('Electron '+electronVersion+' '+process.platform+' '+process.arch+' verified '+version+
-    ' with independent cores, modal keyboard focus, an independent desktop pet and shortcut persistence across a restart on a new port.');
+    ' with independent cores, modal keyboard focus, desktop pet shutdown, chat and restoration and shortcut persistence across a restart on a new port.');
 }finally{
   await app?.close();
   if(occupiedPort?.listening)await new Promise(resolve=>occupiedPort.close(resolve));

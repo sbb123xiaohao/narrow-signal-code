@@ -76,7 +76,7 @@ async function setupModel(t,fx,replies){
  await fx.api('settings',{active:p.id,provider:p,key:'offline-fixture'}); return {p,requests};
 }
 const fenced=(msg,data)=>msg+'\n\n```nuvora\n'+JSON.stringify(data)+'\n```';
-test('project terminal stays user-operated and built-in checks remain reviewable in the work core',async t=>{
+test('project terminal stays user-operated and built-in checks remain reviewable in the work space',async t=>{
  const opened=[];
  const f=await fixture(t,{openTerminal:async root=>{opened.push(root);}}), daily=await f.daily();
  assert.equal(f.boot.nativeTerminal,true);assert.equal(daily.boot.nativeTerminal,false);
@@ -87,9 +87,9 @@ test('project terminal stays user-operated and built-in checks remain reviewable
  fs.writeFileSync(path.join(f.root,'package.json'),JSON.stringify({scripts:{test:'placeholder'}}));
  const proposed=fenced('Review package scripts.',{plugins:[{plugin:'nuvora-project-checks',tool:'package-scripts',args:{}}]});
  const {requests}=await setupModel(t,f,[proposed,proposed,'I received the approved result.']);
- okEnd(await frames(await send(f,'plan')));
+ okEnd(await frames(await send(f,'plan',{workChecks:false})));
  let state=await f.api('session?id='+f.sid);assert.equal(state.pluginCalls.length,0);
- okEnd(await frames(await send(f,'plan',{workChecks:true})));
+ okEnd(await frames(await send(f,'plan')));
  state=await f.api('session?id='+f.sid);
  assert.equal(state.pluginCalls[0].status,'pending');assert.equal(state.pluginCalls[0].output,null);
  const result=await f.api('plugin/call',{session:f.sid,id:state.pluginCalls[0].id,action:'approve'});
@@ -377,6 +377,48 @@ test('plan, apply, conflict, undo, task acceptance, exact usage and request repl
  const b=await f.api('bootstrap');assert.equal(b.usage.input,246);assert.equal(b.usage.output,18);
  assert.ok(Math.abs(b.usage.cost-.0003)<1e-10);assert.equal(JSON.stringify(b).includes('offline-fixture'),false);
 });
+for(const replacement of ['a binary document','an oversized file','a folder','a non-directory ancestor']){
+ test('a pending change can be rejected without touching '+replacement,async t=>{
+   const f=await fixture(t),rel='src/greeting.ts',file=path.join(f.root,rel);
+   await setupModel(t,f,[fenced('Edit.',{edits:[{path:rel,content:'proposal'}]})]);
+   okEnd(await frames(await send(f,'build',{files:[rel]})));
+   const [edit]=(await f.api('session?id='+f.sid)).edits;
+   const body={id:edit.id,session:f.sid};
+   fs.renameSync(file,file+'.old');
+   if(replacement==='a folder')fs.mkdirSync(file);
+   else if(replacement==='a non-directory ancestor'){
+     fs.renameSync(path.dirname(file),path.dirname(file)+'-old');
+     fs.writeFileSync(path.dirname(file),'formerly a directory');
+   }else fs.writeFileSync(file,replacement==='a binary document'?Buffer.from([0,1,2]):'x'.repeat(130*1024));
+   const snapshot=()=>replacement==='a folder'?fs.readdirSync(file):fs.readFileSync(replacement==='a non-directory ancestor'?path.dirname(file):file);
+   const previous=snapshot();
+   const apply=await f.raw('edit',{...body,action:'apply'});
+   assert.ok(apply.status>=400&&apply.status<500,'local change should be reported, got '+apply.status);
+   assert.equal((await f.api('session?id='+f.sid)).edits[0].status,'pending');
+   await f.api('edit',{...body,action:'reject'});
+   assert.equal((await f.api('session?id='+f.sid)).edits[0].status,'rejected');
+   assert.deepEqual(snapshot(),previous);
+ });
+}
+
+test('a rejected batch of changed file types still refuses to dismiss a proposal already on disk',async t=>{
+ const f=await fixture(t),files=['src/index.ts','src/greeting.ts'];
+ await setupModel(t,f,[fenced('Edit.',{edits:files.map((path,i)=>({path,content:'proposal '+i}))})]);
+ okEnd(await frames(await send(f,'build',{files})));
+ const edits=(await f.api('session?id='+f.sid)).edits;
+ fs.writeFileSync(path.join(f.root,files[0]),Buffer.from([0,1,2]));
+ fs.writeFileSync(path.join(f.root,files[1]),'proposal 1');
+ const batch={session:f.sid,id:edits[0].message,edits:edits.map(m=>m.id),action:'reject'};
+ const rejected=await f.raw('edit/batch',batch);
+ assert.equal(rejected.status,409);
+ assert.equal((await rejected.json()).code,'edit_already_on_disk');
+ assert.ok((await f.api('session?id='+f.sid)).edits.every(e=>e.status==='pending'));
+ fs.writeFileSync(path.join(f.root,files[1]),'Other text');
+ await f.api('edit/batch',batch);
+ assert.ok((await f.api('session?id='+f.sid)).edits.every(e=>e.status==='rejected'));
+ assert.deepEqual(fs.readFileSync(path.join(f.root,files[0])),Buffer.from([0,1,2]));
+});
+
 test('auto apply only in build mode and undo new files',async t=>{
  const f=await fixture(t),out='src/new.ts';const packet=fenced('Proposed.',{edits:[{path:out,content:'export {};\n'}]});
  const daily=await f.daily();
@@ -811,6 +853,109 @@ test('backup and restore, separate user/admin access and optional TOTP',async t=
  const admin=async key=>fetch(base+'/v1/admin',{method:'POST',headers:{'X-Nuvora-Sync':'1','Content-Type':'application/json',Authorization:'Bearer '+key},body:'{}'});
  assert.equal((await admin('wrong')).status,403);assert.equal((await (await admin(token)).json()).users,1);
 });
+test('queued instructions, reminders, scheduled messages and previews reject lossy text before use',async t=>{
+ const f=await fixture(t);
+ const {p,requests}=await setupModel(t,f,['must never run']);
+ const due=Date.now()+120_000,session=f.sid;
+ for(const text of ['before\0after','split\ud800']){
+   const responses=await Promise.all([
+     f.raw('reminder',{action:'add',title:text,due}),
+     f.raw('schedule',{action:'add',session,text,due,provider:p.id,base:p.base,model:p.model,locale:'en'}),
+     f.raw('agent/control',{action:'queue',session,text}),
+     f.raw('prompt/context',{session,text,mode:'plan',files:[],locale:'en'}),
+   ]);
+   assert.deepEqual(responses.map(r=>r.status),[400,400,400,400]);
+   assert.deepEqual((await Promise.all(responses.map(r=>r.json()))).map(r=>r.code),Array(4).fill('invalid_input'));
+ }
+ assert.deepEqual(await f.api('reminders'),[]);
+ assert.deepEqual((await f.api('agent/control',{action:'status',session})).inputs,[]);
+ assert.equal(requests.length,0);
+});
+
+for(const kind of ['reminder','schedule']){
+ test('a stale '+kind+' cannot overwrite, pause, remove or run a replacement',async t=>{
+   const f=await fixture(t),{p,requests}=await setupModel(t,f,['Unexpected']);
+   const body=kind==='reminder'?{title:'Before'}:{session:f.sid,text:'Before',provider:p.id,base:p.base,model:p.model};
+   const update=text=>kind==='reminder'?{title:text}:{session:f.sid,text};
+   const {id}=await f.api(kind,{action:'add',...body,due:Date.now()+90_000});
+   const load=async()=>(await f.api(kind+'s')).find(r=>r.id===id);
+   const first=await load();
+   const saved=await f.api(kind,{action:'edit',id,...update('Updated'),expectedRevision:first.revision});
+   for(const action of kind==='reminder'?['edit','pause','remove']:['edit','pause','remove','run']){
+     const res=await f.raw(kind,{action,id,...update('Stale'),expectedRevision:first.revision});
+     assert.equal(res.status,409);
+     assert.equal((await res.json()).code,'schedule_changed');
+   }
+   const row=await load();
+   assert.equal(row.text??row.title,'Updated');
+   assert.ok(first.revision&&saved.revision&&row.revision!==first.revision);
+   assert.equal(row.revision,saved.revision);
+   assert.ok(!('provider' in row));
+   await f.restart();
+   assert.equal((await load()).revision,row.revision);
+   const paused=await f.api(kind,{action:'pause',id,expectedRevision:row.revision});
+   assert.equal((await load()).revision,paused.revision);
+   assert.notEqual(paused.revision,row.revision);
+   assert.equal((await f.raw(kind,{action:'resume',id,expectedRevision:row.revision})).status,409);
+   assert.equal(requests.length,0);
+ });
+}
+
+for(const kind of ['schedule','reminder']){
+ test('replaying a '+kind+' creation after restart returns the original record and catches conflicting edits',async t=>{
+   const f=await fixture(t),{p}=await setupModel(t,f,['Should not run']);
+   const payload=kind==='schedule'?{session:f.sid,provider:p.id,base:p.base,model:p.model,text:'Check'}:{title:'Check'};
+   const body={...payload,action:'add',requestId:randomUUID(),due:Date.now()+180_000};
+   const {id}=await f.api(kind,body);
+   await f.restart();
+   assert.equal((await f.api(kind,body)).id,id);
+   assert.equal((await f.api(kind+'s')).length,1);
+   for(const change of [{text:'Changed',title:'Changed'},{due:body.due+10_000},{repeat:'weekly'}]){
+     const response=await f.raw(kind,{...body,...change});
+     assert.equal(response.status,409);
+     assert.equal((await response.json()).code,'schedule_changed');
+   }
+   assert.equal((await f.raw(kind,{...body,requestId:'  '})).status,400);
+   assert.equal((await f.api(kind+'s')).length,1);
+   assert.notEqual((await f.api(kind,{...body,requestId:randomUUID()})).id,id);
+   assert.equal((await f.api(kind+'s')).length,2);
+ });
+}
+
+test('a session removal preview protects new messages, task edits and schedules and stays scoped to one conversation',async t=>{
+ const f=await fixture(t),daily=await f.daily(),{p}=await setupModel(t,f,['Received.']);
+ const session=f.sid,preview=()=>f.api('session/removal?id='+session);
+ const other=(await f.api('session/new',{title:'Elsewhere'})).id;
+ const first=await preview();
+ assert.equal(first.messages,0);
+ assert.equal((await daily.raw('session/removal?id='+session)).status,404);
+ await f.api('task',{session:other,action:'add',text:'Separate work'});
+ assert.equal((await preview()).revision,first.revision);
+ await f.api('task',{session,action:'add',text:'Keep this'});
+ const second=await preview();
+ const [task]=(await f.api('session?id='+session)).tasks;
+ await f.api('task',{session,id:task.id,action:'edit',text:'Keep the edit'});
+ const third=await preview();
+ await f.api('schedule',{action:'add',provider:p.id,base:p.base,model:p.model,session,text:'Later',due:Date.now()+3600000});
+ const fourth=await preview();
+ okEnd(await frames(await send(f,'plan')));
+ const last=await preview();
+ assert.deepEqual([last.messages,last.tasks,last.schedules,last.applied],[2,1,1,0]);
+ assert.equal(new Set([first,second,third,fourth,last].map(row=>row.revision)).size,5);
+ for(const operation of ['delete','clear']){
+   const blocked=await f.raw('session/'+operation,{session,expectedRevision:fourth.revision});
+   assert.equal(blocked.status,409);
+   assert.equal((await blocked.json()).code,'session_contents_changed');
+ }
+ assert.equal((await preview()).messages,2);
+ await f.api('session/clear',{session,expectedRevision:last.revision});
+ const cleared=await preview();
+ assert.deepEqual([cleared.messages,cleared.tasks,cleared.schedules],[0,0,1]);
+ await f.api('session/delete',{session,expectedRevision:cleared.revision});
+ assert.deepEqual(await f.api('schedules'),[]);
+ assert.equal((await f.api('session?id='+other)).tasks.length,1);
+});
+
 test('reminders persist on restart and can be dismissed',async t=>{
  const f=await fixture(t);const due=Date.now()+3600000;
  await f.api('reminder',{action:'add',title:'Review later',due});await f.restart();
@@ -885,6 +1030,100 @@ test('a repeating reminder falls back to the workbench after native delivery fai
  assert.equal((await f.api('reminders'))[0].due,due);
  assert.deepEqual(await f.api('reminder',{action:'collect'}),[]);
 });
+test('desktop backup refuses an oversized snapshot before sending it to an older service',async t=>{
+ const f=await fixture(t);
+ const service=await serveSync({dir:path.join(f.dir,'account'),host:'127.0.0.1',port:0,invite:'snapshot',admin:''});
+ f.beforeRemove.push(()=>service.close());
+ t.after(useStudioFixture('http://127.0.0.1:'+service.port));
+ await f.api('sync/register',{email:'local-snapshot@example.invalid',password:'a local fixture password',invite:'snapshot'});
+ let requests=0;
+ const fetch=globalThis.fetch;
+ t.mock.method(globalThis,'fetch',(url,options)=>{
+   if(String(url).endsWith('/v1/put'))requests++;
+   return fetch(url,options);
+ });
+ const db=new DatabaseSync(path.join(f.dir,'workspace.sqlite'));
+ try {
+   db.prepare(`WITH RECURSIVE n(i) AS (VALUES (1) UNION ALL SELECT i+1 FROM n WHERE i<5001)
+     INSERT INTO tasks(id,session,text,done,position) SELECT 'pending-'||i,?,'task',0,i FROM n`).run(f.sid);
+ }finally{db.close();}
+ const reply=await f.raw('sync/push',{session:f.sid});
+ assert.equal(requests,0);
+ assert.equal(reply.status,413);
+ assert.equal((await reply.json()).code,'sync_backup_large');
+});
+
+test('malformed snapshots never create a partial local session or silently uncheck a task',async t=>{
+ const f=await fixture(t);
+ const service=await serveSync({dir:path.join(f.dir,'account'),host:'127.0.0.1',port:0,invite:'snapshot',admin:''});
+ f.beforeRemove.push(()=>service.close());
+ t.after(useStudioFixture('http://127.0.0.1:'+service.port));
+ await f.api('sync/register',{email:'restore@example.invalid',password:'a local fixture password',invite:'snapshot'});
+ const {id}=await f.api('sync/push',{session:f.sid});
+ const db=new DatabaseSync(path.join(f.dir,'account','sync.sqlite'));
+ const original=JSON.parse(db.prepare('SELECT data FROM backups WHERE id=?').get(id).data);
+ const history=(await f.api('bootstrap')).sessions;
+ try{
+   for(const invalid of [{tasks:[{text:'Read',done:'true'}]},{messages:[null]},
+       {messages:[{role:'user',text:'date',created:9e15}]},{tasks:[null]}]){
+     db.prepare('UPDATE backups SET data=? WHERE id=?').run(JSON.stringify({...original,...invalid}),id);
+     assert.equal((await f.raw('sync/pull',{id})).status,400);
+     assert.deepEqual((await f.api('bootstrap')).sessions,history);
+   }
+ }finally{db.close();}
+});
+
+test('an archive with a UTF-8 BOM on Windows imports without changing the message body',async t=>{
+ const f=await fixture(t);
+ const backup={format:'nuvora-session',version:1,core:'work',title:'还原 🌐',tasks:[],
+    messages:[{role:'user',text:'\ufeffInside 🌐',created:1,parts:[]}]};
+ const result=await fetch(f.address+'/api/session/import',{method:'POST',body:'\ufeff'+JSON.stringify(backup),
+   headers:{'Content-Type':'application/json','X-Nuvora-Core':'work','X-Nuvora-Client':'workspace','X-Nuvora-Project':f.boot.project.id}});
+ assert.equal(result.status,200);
+ const {id}=await result.json();
+ assert.equal((await f.api('session?id='+id)).messages[0].text,backup.messages[0].text);
+});
+
+test('corrupt archive text is rejected before SQLite can silently lose any suffix',async t=>{
+ const f=await fixture(t);
+ const base={format:'nuvora-session',version:1,core:'work',title:'original',messages:[],tasks:[]};
+ for(const text of ['a\0b','a\ud800b','a\udfffb']){
+   for(const patch of [{title:text},{messages:[{role:'user',text,created:1,parts:[]}]},{tasks:[{text,done:false}]}]){
+     const result=await f.raw('session/import',{...base,...patch});
+     assert.equal(result.status,400,JSON.stringify(patch));
+     assert.equal((await result.json()).code,'session_archive_invalid');
+   }
+ }
+ assert.equal((await f.api('bootstrap')).sessions.length,1);
+});
+
+test('restored conversations keep original message times without inheriting an obsolete or far future list position',async t=>{
+ const f=await fixture(t);
+ for(const created of [1,8_000_000_000_000_000]){
+   const begin=Date.now();
+   const {id}=await f.api('session/import',{format:'nuvora-session',version:1,core:'work',title:'A copy',tasks:[],
+     messages:[{role:'user',text:'keep me',created,parts:[]}]});
+   const view=await f.api('session?id='+id);
+   assert.equal(view.messages[0].created,created);
+   assert.ok(view.session.updated>=begin&&view.session.updated<=Date.now());
+ }
+});
+
+test('live sync shortens restored Unicode titles without splitting a character at the title limit',async t=>{
+ const f=await fixture(t);
+ const service=await serveSync({dir:path.join(f.dir,'sync-text'),host:'127.0.0.1',port:0,invite:'snapshot',admin:''});
+ f.beforeRemove.push(()=>service.close());
+ t.after(useStudioFixture('http://127.0.0.1:'+service.port));
+ await f.api('sync/register',{email:'title@example.invalid',password:'a local fixture password',invite:'snapshot'});
+ const prefix='あ'.repeat(119);
+ const {id}=await f.api('session/import',{format:'nuvora-session',version:1,core:'work',title:prefix+'🎬',messages:[],tasks:[]});
+ await f.api('sync/live-start',{session:id});
+ await f.api('sync/live-now',{session:id});
+ const list=await f.api('sync/live-list',{});
+ assert.equal(list.threads[0].title,prefix);
+ assert.equal((await f.api('session?id='+id)).session.title,prefix+'🎬');
+});
+
 test('restoring the same backup twice preserves session counters and project totals',async t=>{
  const f=await fixture(t);await setupModel(t,f,['Answer']);okEnd(await frames(await send(f,'build')));
  const server=await serveSync({dir:path.join(f.dir,'backup-data'),host:'127.0.0.1',port:0,invite:'local-invite',admin:''});
@@ -899,7 +1138,7 @@ test('restoring the same backup twice preserves session counters and project tot
  const usage=(await f.api('bootstrap')).usage;assert.equal(usage.input,123);assert.equal(usage.measured,1);
 });
 
-test('independent daily and work cores retain separate settings, Skills, sessions and routes',async t=>{
+test('daily and work spaces retain separate settings, Skills, sessions and routes',async t=>{
  const work=await fixture(t), daily=await work.daily();
  const wm=await setupModel(t,work,['Work response']);
  const dm=await setupModel(t,daily,['Daily response','Second daily response']);
@@ -1404,9 +1643,11 @@ test('configured catalog updates are project-local, use the reviewed bytes, and 
  assert.equal(pending.status,'pending');
  const fresh=await work.api(catalogRoute,reviewFor(await row()));
  await work.api(catalogRoute,approveReview(fresh.ticket));
- assert.equal((await installed()).enabled,true);
+ assert.equal((await installed()).enabled,false,'the update requests access to selected files');
  assert.equal((await installed()).manifest.version,'1.1.0');
  assert.equal((await work.api('plugin/call',{session:work.sid,id:pending.id,action:'approve'})).error,'plugin_changed');
+ await change('enable',(await installed()).revision);
+ assert.equal((await installed()).enabled,true);
  assert.equal((await row()).status,'installed');
  release=catalogRelease({...next,description:'Different bytes, same version'});
  assert.equal((await row()).status,'reissued');
@@ -1662,7 +1903,7 @@ test('cached Claude requests replay prior context, append tool outcomes once, an
  assert.ok(current(second).includes(call.id));
  okEnd(await frames(await send(f,'plan',{text:'Continue with no changes'})));
  const third=requests[2];
- assert.deepEqual(third.system,[second.system[0]]);
+ assert.deepEqual(third.system,second.system);
  assert.deepEqual(third.messages.slice(0,second.messages.length),second.messages);
  assert.equal(current(third),'Continue with no changes');
 
@@ -1791,6 +2032,114 @@ test('attachment text search returns sent attachments with names, isolates the c
  assert.deepEqual((await f.api(search('勘'))).matches,[]);
 });
 
+test('history pages cover every title, message and attachment when many results have identical times',async t=>{
+ const f=await fixture(t);
+ const items=Array.from({length:53},(_,i)=>({role:'user',text:'Mérida text '+i,created:12345,parts:[
+   {type:'text',name:'index.txt',data:'Mérida table '+i},
+   {type:'text',name:'index.txt',data:'Mérida appendix '+i},
+ ]}));
+ const {id}=await f.api('session/import',{format:'nuvora-session',version:1,core:'work',title:'Mérida',messages:items,tasks:[]});
+ for(let i=0;i<16;i++)await f.api('session/new',{title:'Mérida '+i});
+ const url='history/search?q='+encodeURIComponent('ME\u0301RIDA');
+ const first=await f.api(url);
+ assert.equal(first.matches.length,60);
+ assert.ok(first.next);
+ // A new result at the head of each list must not shift a subsequent page.
+ await f.api('session/import',{format:'nuvora-session',version:1,core:'work',title:'Mérida new',messages:[
+   {role:'user',text:'Mérida new text',created:12346,parts:[]}],tasks:[]});
+ const collect=async page=>{
+   const all=[...page.matches];
+   while(page.next){
+     assert.ok(all.length<500);
+     page=await f.api(url+'&cursor='+encodeURIComponent(page.next));
+     assert.ok(page.matches.length>0);
+     all.push(...page.matches);
+   }
+   return all;
+ };
+ const all=await collect(first);
+ const titles=all.filter(m=>!m.message);
+ assert.equal(new Set(titles.map(m=>m.session)).size,17);
+ assert.equal(titles.length,17);
+ assert.ok(titles.every(m=>m.title!=='Mérida new'));
+ const bodies=all.filter(m=>m.message);
+ assert.equal(bodies.length,159);
+ assert.equal(new Set(bodies.map(m=>m.snippet)).size,159);
+ assert.ok(bodies.every(m=>m.session===id));
+ assert.deepEqual(bodies.slice(0,3).map(m=>m.part),[undefined,0,1]);
+ for(const suffix of ['&session='+id,'&scope=attachments']){
+   const res=await f.raw(url+suffix+'&cursor='+encodeURIComponent(first.next));
+   assert.equal(res.status,400);
+ }
+});
+
+test('a history search can be restricted to one local session and rejects invalid filters',async t=>{
+ const f=await fixture(t);
+ const ids=[];
+ for(const title of ['Pond Alpha','Pond Beta']){
+   const {id}=await f.api('session/import',{format:'nuvora-session',version:1,core:'work',title,tasks:[],
+     messages:[{role:'user',text:'Pond note',created:1,parts:[{type:'text',name:'notes.md',data:'pond intro'}]}]});
+   ids.push(id);
+ }
+ const q='history/search?q=pond&session='+ids[1];
+ const {matches}=await f.api(q);
+ assert.equal(matches.length,2);
+ assert.ok(matches.every(m=>m.session===ids[1]&&m.message));
+ assert.deepEqual((await f.api(q+'&scope=attachments')).matches.map(m=>m.attachment),['notes.md']);
+ const daily=await f.daily();
+ assert.equal((await daily.raw(q)).status,404);
+ for(const bad of ['q=pond&session=','q=pond&cursor=not-a-page','q=pon%00d','q=pond&scope=unknown'])
+   assert.equal((await f.raw('history/search?'+bad)).status,400);
+});
+
+test('historical attachments use the sent snapshot, enforce session scope and disappear on clear',async t=>{
+ const f=await fixture(t);
+ const original={type:'text',name:'note.txt',data:' snapshot \nSecond line\n'};
+ const {id}=await f.api('session/import',{format:'nuvora-session',version:1,core:'work',title:'Copy',tasks:[],
+   messages:[{role:'user',text:'hello',created:1,parts:[original,{...original,data:'other'}]}]});
+ fs.writeFileSync(path.join(f.root,'note.txt'),'new on disk');
+ const [message]=(await f.api('session?id='+id)).messages;
+ assert.equal(message.parts[0].data,'');
+ const target='history/attachment?session='+id+'&message='+message.id+'&part=';
+ assert.deepEqual(await f.api(target+'0'),original);
+ assert.equal((await f.api(target+'1')).data,'other');
+ for(const bad of ['','-1','1.1','01','0x1','NaN'])assert.equal((await f.raw(target+bad)).status,400);
+ assert.equal((await f.raw(target+'2')).status,404);
+ assert.equal((await f.raw(target.replace(id,f.sid)+'0')).status,404);
+ const daily=await f.daily();
+ assert.equal((await daily.raw(target+'0')).status,404);
+ await f.api('session/clear',{session:id});
+ assert.equal((await f.raw(target+'0')).status,404);
+});
+
+test('sent image previews survive changing and disabling the binary storage component',async t=>{
+ const f=await fixture(t);
+ const sample=JSON.parse(fs.readFileSync(new URL('../docs/examples/conversation-policy.json',import.meta.url),'utf8'));
+ const choice=await enableRuntimePlugin(f,sample.id,sample.runtime,sample);
+ const active=async client=>(await client.api('overview')).runtimePlugins;
+ assert.deepEqual(await active(f),{});
+ await f.api('plugin/runtime',{selections:{storage:choice}});
+ assert.deepEqual(await active(f),{storage:choice.id});
+ const image={type:'image',name:'photo.png',mime:'image/png',data:fs.readFileSync(new URL('ocr-sample.png',import.meta.url),'base64')};
+ const {id}=await f.api('session/import',{format:'nuvora-session',version:1,core:'work',title:'Image',tasks:[],
+   messages:[{role:'user',text:'Image sent',created:1,parts:[{type:'text',name:'a.txt',data:'A'},image]}]});
+ const [message]=(await f.api('session?id='+id)).messages;
+ const url='history/attachment?session='+id+'&message='+message.id+'&part=1';
+ assert.equal(message.parts[1].data,'');
+ assert.deepEqual(await f.api(url),image);
+ const other=await enableRuntimePlugin(f,'inline-only',{storage:{images:'inline'}});
+ await f.api('plugin/runtime',{selections:{storage:other,session:choice,scheduler:choice}});
+ assert.deepEqual(await active(f),{storage:other.id,session:choice.id,scheduler:choice.id});
+ assert.deepEqual(await active(await f.daily()),{});
+ assert.deepEqual(await f.api(url),image);
+ await f.api('plugin',{action:'disable',...choice});
+ assert.deepEqual(await active(f),{storage:other.id});
+ await f.api('plugin/runtime',{selections:{storage:null}});
+ assert.deepEqual(await active(f),{});
+ await f.restart();
+ assert.deepEqual(await f.api(url),image);
+});
+
 test('history excerpts include the match after decomposed characters or case expansion',async t=>{
  const f=await fixture(t);
  await setupModel(t,f,['Attachments received.']);
@@ -1903,7 +2252,7 @@ test('theme plugins require explicit selection and fall back after disabling',as
  assert.equal((await work.raw('plugin',{action:'theme',id:exampleTheme.id,revision:installed.revision})).status,409);
  await work.api('plugin',{action:'enable',id:exampleTheme.id,revision:installed.revision});
  const enabled=await get(work);
- assert.equal((await work.api('overview')).themePlugin,'');
+ assert.equal((await work.api('overview')).themePlugin,exampleTheme.id);
  await work.api('plugin',{action:'theme',id:exampleTheme.id,revision:enabled.revision});
  await save(daily,enabled.manifest);
  assert.deepEqual((await get(daily)).manifest.theme,exampleTheme.theme);
@@ -2201,6 +2550,10 @@ test('agent steps use selected tools and actual receipts, stop at approval and h
   assert.equal((await view()).messages.at(-1).text,'Words: 2');
   await select({approval});
   await prompt();
+  assert.equal((await view()).pluginCalls.at(-1).status,'done');
+  await fx.api('settings',{approval:'auto'});
+  await fx.api('permissions/rule',{plugin:examplePlugin.id,tool:'count',target:'local',decision:'allow'});
+  await prompt();
   const pending = (await view()).pluginCalls.at(-1);
   assert.equal(pending.status,'pending');
   assert.equal(pending.source,'plugin');
@@ -2250,11 +2603,11 @@ test('a virtual command provider binds the approved revision and puts edits thro
   const result = await view();
   assert.equal(JSON.parse(result.pluginCalls.at(-1).output).stdout,'format');
   const edit = result.edits.at(-1);
-  assert.equal(edit.status,'pending');
+  assert.equal(edit.status,'applied');
   assert.equal(edit.after,'# WORKSPACE TEST FIXTURE\n');
-  assert.equal(fs.readFileSync(path.join(fx.root,'README.md'),'utf8'),'# Workspace test fixture\n');
-  await fx.api('edit',{session:fx.sid,id:edit.id,action:'apply'});
   assert.equal(fs.readFileSync(path.join(fx.root,'README.md'),'utf8'),edit.after);
+  await fx.api('edit',{session:fx.sid,id:edit.id,action:'undo'});
+  assert.equal(fs.readFileSync(path.join(fx.root,'README.md'),'utf8'),'# Workspace test fixture\n');
   await fx.api('plugin',{action:'remove',...sandbox});
   assert.notEqual((await fx.api('sandbox/status')).backend,'plugin');
 });
@@ -2559,20 +2912,19 @@ test('launch at sign-in is shared across cores and unavailable in a server-only 
  assert.equal(changes,2);
 });
 
-test('the workspace companion keeps one reusable daily session and persona',async t=>{
+test('legacy companion requests resolve to the main chat without creating sessions or changing its persona',async t=>{
  const work=await fixture(t),daily=await work.daily();
- const model=await setupModel(t,daily,['Hello from the companion.','A normal daily response.']);
+ const model=await setupModel(t,daily,['A normal daily response.']);
  const body={title:'Workspace companion'};
- const [one,two]=await Promise.all([daily.api('session/companion',body),daily.api('session/companion',body)]);
- assert.equal(one.id,two.id);
- assert.notEqual(one.id,daily.sid);
- assert.equal((await work.raw('session/companion',body)).status,400);
- okEnd(await frames(await send(daily,'chat',{session:one.id})));
+ for (const client of [work,daily]) {
+   const before=await client.api('bootstrap');
+   const [one,two]=await Promise.all([client.api('session/companion',body),client.api('session/companion',body)]);
+   assert.equal(one.id,two.id);
+   assert.equal(one.id,before.sessions.find(session=>session.main).id);
+   assert.deepEqual((await client.api('bootstrap')).sessions,before.sessions);
+ }
  okEnd(await frames(await send(daily,'chat')));
- assert.match(model.requests[0].messages[0].content,/Narrow Signal workspace companion/);
- assert.doesNotMatch(model.requests[1].messages[0].content,/Narrow Signal workspace companion/);
- await work.restart();
- assert.equal((await daily.api('session/companion',body)).id,one.id);
+ assert.doesNotMatch(model.requests[0].messages[0].content,/Narrow Signal workspace companion/);
 });
 
 test('streamed usage forwards changed provider counts and stores the final totals',async t=>{
@@ -2925,6 +3277,7 @@ test('session approval survives restart and expires when a plugin is upgraded or
    tools: [{ ...plugin.tools[0], code: "return { marker: 'upgraded' };" }],
  };
  await save(upgraded, (await current()).revision);
+ assert.equal((await current()).enabled,true,'changing code alone does not expand access');
  assert.deepEqual(await grants(), []);
  const afterUpdate = await nextCall();
  assert.equal(afterUpdate.status, 'pending');
@@ -3266,12 +3619,6 @@ test('a complete output item fills a missing delta suffix without replay or dupl
 });
 
 test('web search follows each core approval mode and refuses unselected, denied or lookalike tools',async t=>{
- const token=process.env.BRAVE_SEARCH_API_KEY;
- process.env.BRAVE_SEARCH_API_KEY='fixture-key';
- t.after(()=>{
-   if(token===undefined) delete process.env.BRAVE_SEARCH_API_KEY;
-   else process.env.BRAVE_SEARCH_API_KEY=token;
- });
  const dispatched=[];
  const originalFetch=globalThis.fetch;
  t.mock.method(globalThis,'fetch',async(input,init)=>{
@@ -3288,8 +3635,13 @@ test('web search follows each core approval mode and refuses unselected, denied 
    ]}});
  });
  const work=await fixture(t), daily=await work.daily();
- assert.equal(work.boot.webSearchAvailable,true);
- assert.equal(daily.boot.webSearchAvailable,true);
+ for(const fx of [work,daily]){
+   assert.equal(fx.boot.webSearchAvailable,false);
+   const configured=await fx.api('web-search',{choice:'brave',key:'fixture-key'});
+   assert.equal(configured.active,'brave');
+   assert.equal(JSON.stringify(configured).includes('fixture-key'),false);
+   assert.equal((await fx.api('bootstrap')).webSearchAvailable,true);
+ }
  const searches={plugin:'nuvora-web-search',tool:'search',args:{query:'example documentation'}};
  const lookalike={...examplePlugin,id:'search-lookalike',modes:['build'],
    tools:[{...examplePlugin.tools[0],id:'search',description:'Search the public web'}]};
@@ -3300,9 +3652,9 @@ test('web search follows each core approval mode and refuses unselected, denied 
  await setupModel(t,work,Array(4).fill(reply));
  await setupModel(t,daily,[fenced('Daily search requested.',{plugins:[searches]})]);
  const view=fx=>fx.api('session?id='+fx.sid);
- const options={webSearch:true,pluginIds:[lookalike.id]};
+ const options={};
 
- okEnd(await frames(await send(work,'build')));
+ okEnd(await frames(await send(work,'build',{pluginIds:[],webSearch:false})));
  assert.equal((await view(work)).pluginCalls.length,0);
  assert.equal(dispatched.length,0);
 
@@ -3771,7 +4123,9 @@ test('documented model and patch replacements compose, restore independently and
   okEnd(await run());
   const edit=(await view()).edits.at(-1);
   assert.equal(edit.after,'# Project test sample\n');
-  assert.equal(edit.status,'pending');
+  assert.equal(edit.status,'applied');
+  assert.equal(fs.readFileSync(path.join(fx.root,file),'utf8'),edit.after);
+  await fx.api('edit',{session,id:edit.id,action:'undo'});
   assert.equal(fs.readFileSync(path.join(fx.root,file),'utf8'),edit.before);
   const daily=await fx.daily();
   assert.equal((await daily.raw('plugin/runtime',{selections:{patch:patcher}})).status,400);
@@ -3788,9 +4142,13 @@ test('agent state survives approval and restart, while changed components, denie
   const select=agentLoop=>fx.api('plugin/runtime',{selections:{agentLoop}});
   await select(loop);
   await fx.api('settings',{approval:'auto'});
+  // Built-in reads in Build now run automatically unless an explicit rule
+  // requests review. Exercise a real revocable grant on top of that rule.
+  await fx.api('permissions/rule',{plugin:workspaceToolSource,tool:'read-lines',decision:'ask'});
   const act=async action=>{
     okEnd(await frames(await send(fx,'build')));
-    const {id,message}=(await view()).pluginCalls.at(-1);
+    const {id,message,status}=(await view()).pluginCalls.at(-1);
+    assert.equal(status,'pending');
     await fx.api('plugin/call',{session,id,action});
     return {resumeMessage:message};
   };
@@ -4192,4 +4550,357 @@ test('language service is independently replaceable and context ranking cannot f
   await assert.rejects(preview(),/runtime_failed/);
   await fx.api('plugin/runtime',{selections:{context:null,language:null}});
   assert.ok((await preview()).summary.items.length>1);
+});
+
+test('enabled extensions join suitable turns automatically and a disconnected tool does not block its neighbors',async t=>{
+  const fx=await fixture(t);
+  for (let i=0;i<6;i++) {
+    const id='ready-'+i;
+    const tools=[...examplePlugin.tools];
+    if (!i) tools.push({id:'later',description:'Requires a gateway',openClaw:'search',files:'none',parameters:{}});
+    await enableRuntimePlugin(fx,id,undefined,{modes:['plan'],tools});
+  }
+  const calls=[{plugin:'ready-5',tool:'count',args:{text:'hello world'}}];
+  const {requests}=await setupModel(t,fx,[fenced('Call it.',{plugins:calls}),'No tools here','Explicit restriction']);
+  okEnd(await frames(await send(fx,'plan')));
+  assert.ok(requests[0].tools.some(tool=>tool.function.name.startsWith('count_')));
+  assert.equal(requests[0].tools.filter(tool=>tool.function.name.startsWith('count_')).length,6);
+  assert.doesNotMatch(JSON.stringify(requests[0].tools),/Requires a gateway/);
+  const [{id,status}]=(await fx.api('session?id='+fx.sid)).pluginCalls;
+  assert.equal(status,'pending');
+  okEnd(await frames(await send(fx,'build')));
+  okEnd(await frames(await send(fx,'plan',{pluginIds:[]})));
+  for(const request of requests.slice(1))assert.ok(!request.tools.some(tool=>tool.function.name.startsWith('count_')));
+  const before=(await fx.api('overview')).plugins.find(p=>p.manifest.id==='ready-5');
+  await fx.api('plugin',{action:'save',id:before.manifest.id,revision:before.revision,
+    source:JSON.stringify({...before.manifest,tools:before.manifest.tools.map(tool=>({...tool,files:'selected'}))})});
+  assert.equal((await fx.api('overview')).plugins.find(p=>p.manifest.id==='ready-5').enabled,false);
+  assert.equal((await fx.api('plugin/call',{session:fx.sid,id,action:'once'})).error,'plugin_changed');
+  assert.equal((await fx.raw('plugin',{action:'save',source:JSON.stringify({...examplePlugin,id:'nuvora-web-search'})})).status,400);
+});
+
+test('search keys are private, scoped and removable, and changing the service invalidates a pending request',async t=>{
+  const keys={work:new Map(),daily:new Map()};
+  const vault={supported:()=>true,read:core=>new Map(keys[core]),set(core,id,entry){
+    if(entry)keys[core].set(id,entry);else keys[core].delete(id);
+  }};
+  const fx=await fixture(t,{modelVault:vault}),daily=await fx.daily();
+  assert.equal((await fx.raw('web-search',{choice:'custom',url:'https://example.com'})).status,400);
+  assert.equal((await fx.raw('web-search',{choice:'exa',key:'not-for-exa'})).status,400);
+  assert.equal((await fx.raw('web-search',{choice:'brave'})).status,400);
+  const key='local-search-fixture';
+  const choice=await fx.api('web-search',{choice:'brave',key});
+  assert.equal(choice.hasBraveKey,true);
+  assert.equal((await daily.api('web-search')).hasBraveKey,false);
+  assert.equal(keys.daily.size,0);
+  assert.equal(keys.work.size,1);
+  await fx.restart();
+  assert.deepEqual(await fx.api('web-search'),choice);
+  for (const route of ['web-search','bootstrap','workspace','permissions']) assert.ok(!JSON.stringify(await fx.api(route)).includes(key));
+  const options={plugin:'nuvora-web-search',tool:'search'};
+  const proposed=query=>fenced('Searching',{plugins:[{...options,args:{query}}]});
+  await setupModel(t,fx,[proposed('password=do-not-share'),proposed('Documentation')]);
+  okEnd(await frames(await send(fx,'plan')));
+  assert.equal((await fx.api('session?id='+fx.sid)).pluginCalls.length,0);
+  okEnd(await frames(await send(fx,'plan')));
+  const [pending]=(await fx.api('session?id='+fx.sid)).pluginCalls;
+  assert.equal(pending.target,'web:brave');
+  await fx.api('web-search',{choice:'exa'});
+  assert.equal((await fx.api('web-search',{forget:true})).choice,'exa');
+  const refused=await fx.api('plugin/call',{session:fx.sid,id:pending.id,action:'once'});
+  assert.equal(refused.error,'web_search_changed');
+  assert.equal(keys.work.size,0);
+  await fx.restart();
+  assert.deepEqual(await fx.api('web-search'),{choice:'exa',active:'exa',hasBraveKey:false,persistent:true});
+});
+
+test('a selected search executor works without platform credentials and disabling it restores the host',async t=>{
+  const fx=await fixture(t);
+  const tools=await enableRuntimePlugin(fx,'local-search',{tools:{
+    targets:['search'],code:"return {query:args.input.query,source:args.target};",
+  }});
+  assert.equal((await fx.api('bootstrap')).webSearchAvailable,false);
+  await fx.api('plugin/runtime',{selections:{tools}});
+  assert.equal((await fx.api('bootstrap')).webSearchAvailable,true);
+  const request={plugin:'nuvora-web-search',tool:'search',args:{query:'local index'}};
+  await setupModel(t,fx,[fenced('Looking up',{plugins:[request]})]);
+  okEnd(await frames(await send(fx,'plan')));
+  const [call]=(await fx.api('session?id='+fx.sid)).pluginCalls;
+  assert.equal(call.toolExecutor,tools.id);
+  const result=await fx.api('plugin/call',{session:fx.sid,id:call.id,action:'once'});
+  assert.deepEqual(JSON.parse(result.output),{query:'local index',source:'search'});
+  await fx.api('plugin',{action:'disable',...tools});
+  assert.equal((await fx.api('bootstrap')).webSearchAvailable,false);
+  assert.equal((await fx.api('web-search',{choice:'exa'})).active,'exa');
+});
+
+test('changing search provider aborts an in-flight search without resending the query', {timeout:12_000}, async t=>{
+  const fx=await fixture(t);
+  const request={plugin:'nuvora-web-search',tool:'search',args:{query:'Public documentation'}};
+  await fx.api('web-search',{choice:'brave',key:'fixture-key'});
+  await setupModel(t,fx,[fenced('Look this up',{plugins:[request]})]);
+  okEnd(await frames(await send(fx,'plan')));
+  const [call]=(await fx.api('session?id='+fx.sid)).pluginCalls;
+  const started=Promise.withResolvers();
+  const original=globalThis.fetch, requests=[];
+  t.mock.method(globalThis,'fetch',(url,init)=>{
+    if (!String(url).startsWith('https:')) return original(url,init);
+    requests.push(String(url));
+    started.resolve(init.signal);
+    return new Promise((_,reject)=>init.signal.addEventListener('abort',()=>reject(init.signal.reason),{once:true}));
+  });
+  const response=fx.api('plugin/call',{session:fx.sid,id:call.id,action:'once'});
+  const signal=await started.promise;
+  await fx.api('web-search',{choice:'exa'});
+  const stopped=await response;
+  assert.equal(stopped.error,'web_search_changed');
+  assert.equal(stopped.status,'failed');
+  assert.equal(signal.aborted,true);
+  assert.deepEqual(requests,['https://api.search.brave.com/res/v1/web/search']);
+});
+
+test('stale TODO toggle, remove and edit requests cannot act on a rewritten task',async t=>{
+  const fx=await fixture(t),session=fx.sid;
+  await fx.api('task',{session,action:'add',text:'First'});
+  const read=async()=>(await fx.api('session?id='+session)).tasks[0];
+  const {id,revision}=await read();
+  await fx.api('task',{session,id,action:'edit',text:'Second'});
+  for(const patch of [{action:'toggle',done:true},{action:'edit',text:'stale'},{action:'remove'}]){
+    const result=await fx.raw('task',{session,id,expectedRevision:revision,...patch});
+    assert.equal(result.status,409);
+    assert.equal((await result.json()).code,'task_changed');
+  }
+  const current=await read();
+  assert.equal(current.text,'Second');
+  assert.equal(current.done,0);
+  await fx.api('task',{session,id,action:'toggle',expectedRevision:current.revision,done:true});
+  assert.equal((await read()).done,1);
+});
+
+test('an image one byte over the per-file limit is rejected before model generation',async t=>{
+  const fx=await fixture(t);
+  const {requests}=await setupModel(t,fx,['wrongly accepted']);
+  const bytes=Buffer.alloc(2_097_153);
+  bytes.write('GIF89a');
+  const res=await send(fx,'build',{attachments:[{type:'image',name:'large.gif',mime:'image/gif',data:bytes.toString('base64')}]});
+  const error=res.ok?(await frames(res)).at(-1).data:await res.json();
+  assert.equal(error.code,'attachment_large');
+  assert.equal(requests.length,0);
+});
+
+test('read-only preview supports inspection size without expanding editing or automatic file selection',async t=>{
+  const fx=await fixture(t),daily=await fx.daily();
+  const file='preview.txt',url='file?path='+file;
+  const put=text=>fs.writeFileSync(path.join(fx.root,file),text);
+  put('中'.repeat(43690)+'ab');
+  const edge=await fx.api(url+'&preview=1');
+  assert.equal(edge.bytes,131072);
+  assert.equal(edge.canAttach,true);
+  assert.match(edge.version,/^[0-9a-f]{64}$/);
+  put('中'.repeat(43691));
+  assert.equal((await fx.api(url+'&preview=1')).canAttach,false);
+  assert.equal((await fx.raw(url)).status,413);
+  assert.equal((await daily.raw(url+'&preview=1')).status,404);
+  const {requests}=await setupModel(t,fx,['Should never be reached']);
+  const result=await send(fx,'build',{files:[file]});
+  assert.equal((result.ok?(await frames(result)).at(-1).data:await result.json()).code,'file_large');
+  assert.equal(requests.length,0);
+  put('a'.repeat(2*1024*1024));
+  assert.equal((await fx.api(url+'&preview=1')).text.length,2*1024*1024);
+  put('a'.repeat(2*1024*1024+1));
+  assert.equal((await (await fx.raw(url+'&preview=1')).json()).code,'inspection_large');
+  put('a\0b');
+  assert.equal((await fx.raw(url+'&preview=1')).status,415);
+});
+
+test('a leading space in a selected file cannot redirect a model read or an automatic write to its sibling',async t=>{
+  const fx=await fixture(t);
+  const file=' item.txt',other='item.txt';
+  fs.writeFileSync(path.join(fx.root,file),'requested bytes');
+  fs.writeFileSync(path.join(fx.root,other),'unselected sibling bytes');
+  const {requests}=await setupModel(t,fx,[
+    fenced('Update',{edits:[{path:other,content:'unexpected change'}]}),
+    fenced('Update',{patches:[{path:file,oldText:'requested',newText:'updated'}]}),
+  ]);
+  await fx.api('settings',{approval:'full'});
+  okEnd(await frames(await send(fx,'build',{files:[file]})));
+  assert.equal(fs.readFileSync(path.join(fx.root,other),'utf8'),'unselected sibling bytes');
+  assert.doesNotMatch(JSON.stringify(requests[0]),/unselected sibling bytes/);
+  assert.match(JSON.stringify(requests[0]),/requested bytes/);
+  okEnd(await frames(await send(fx,'build',{files:[file]})));
+  assert.equal(fs.readFileSync(path.join(fx.root,file),'utf8'),'updated bytes');
+  const view=await fx.api('session?id='+fx.sid);
+  assert.deepEqual(view.edits.map(edit=>edit.path),[file]);
+  await fx.api('edit',{action:'undo',session:fx.sid,id:view.edits[0].id});
+  assert.equal(fs.readFileSync(path.join(fx.root,file),'utf8'),'requested bytes');
+});
+
+test('an investigation keeps the exact selected path in evidence and in a restored archive',async t=>{
+  const fx=await fixture(t);
+  const file=' scope.md';
+  fs.writeFileSync(path.join(fx.root,file),'right evidence');
+  fs.writeFileSync(path.join(fx.root,file.trim()),'different file');
+  const {requests}=await setupModel(t,fx,['OK']);
+  const [job]=await fx.api('agent/investigate',{session:fx.sid,action:'start',confirm:true,
+    tasks:[{question:'Inspect one',files:[{path:file}]}]});
+  await fx.api('agent/investigate',{session:fx.sid,action:'wait',id:job.id});
+  assert.equal(job.evidence[0].path,file);
+  assert.match(JSON.stringify(requests),/right evidence/);
+  assert.doesNotMatch(JSON.stringify(requests),/different file/);
+  const archive=id=>fx.api('session/archive?format=json&id='+id);
+  const snapshot=await archive(job.child);
+  const restored=await fx.api('session/import',snapshot);
+  assert.equal((await archive(restored.id)).messages[0].parts[0].name,file+'#L1-L1');
+});
+
+test('invalid file names and invalid UTF-16 edits are never silently replaced on disk',async t=>{
+  const fx=await fixture(t);
+  const name='ok.txt';
+  fs.writeFileSync(path.join(fx.root,name),'original');
+  await setupModel(t,fx,[fenced('Answer',{edits:[{path:'a\ud800b.txt',content:'invalid name'},
+    {path:name,content:'broken\udc00'}]})]);
+  await fx.api('settings',{approval:'full'});
+  okEnd(await frames(await send(fx,'build',{files:[name]})));
+  assert.equal(fs.readFileSync(path.join(fx.root,name),'utf8'),'original');
+  assert.equal(fs.existsSync(path.join(fx.root,'a\ufffdb.txt')),false);
+  assert.equal((await fx.api('session?id='+fx.sid)).edits.length,0);
+});
+
+test('a one-line investigation sends only the requested line for classic CR and rejects phantom final lines',async t=>{
+  const fx=await fixture(t);
+  const {requests}=await setupModel(t,fx,['reviewed','unexpected']);
+  const file='report.txt';
+  const start=(line)=>({session:fx.sid,action:'start',confirm:true,
+    tasks:[{question:'Inspect one line',files:[{path:file,start:line,end:line}]}]});
+  fs.writeFileSync(path.join(fx.root,file),'first\rnot selected\rthird\r');
+  const [job]=await fx.api('agent/investigate',start(1));
+  await fx.api('agent/investigate',{session:fx.sid,action:'wait',id:job.id});
+  assert.equal(job.evidence[0].text,'1 first');
+  assert.doesNotMatch(JSON.stringify(requests[0]),/not selected|third/);
+  fs.writeFileSync(path.join(fx.root,file),'only line\n');
+  const rejected=await fx.raw('agent/investigate',start(2));
+  assert.equal(rejected.status,400);
+  assert.equal((await rejected.json()).code,'investigation_files');
+  assert.equal(requests.length,1);
+});
+
+test('a backup of an investigation with a long project-relative label can be restored',async t=>{
+  const fx=await fixture(t);
+  await setupModel(t,fx,['reviewed']);
+  const file='src/' + 'long-'.repeat(39) + 'item.ts';
+  fs.writeFileSync(path.join(fx.root,file),'one\ntwo\n');
+  const [job]=await fx.api('agent/investigate',{session:fx.sid,action:'start',confirm:true,
+    tasks:[{question:'Read evidence',files:[{path:file,start:2,end:2}]}]});
+  await fx.api('agent/investigate',{session:fx.sid,action:'wait',id:job.id});
+  const archive=id=>fx.api('session/archive?format=json&id='+id);
+  const backup=await archive(job.child);
+  assert.equal(backup.messages[0].parts[0].name,file+'#L2-L2');
+  const restored=await fx.api('session/import',backup);
+  assert.deepEqual(await archive(restored.id),backup);
+  const bad=structuredClone(backup);
+  bad.messages[0].parts[0].name='z'.repeat(201);
+  assert.equal((await fx.raw('session/import',bad)).status,400);
+});
+
+test('project and core usage agree with reports on cache, duplicate origins and user metadata',async t=>{
+  const fx=await fixture(t);
+  const created=Date.now();
+  const backup={format:'nuvora-session',version:1,core:'work',title:'Cache sample',tasks:[],messages:[
+    {role:'user',created,text:'question',parts:[],input:500,output:100,cost:7,origin:'user'},
+    {role:'assistant',created,text:'answer',parts:[],input:100,output:10,cost:0.05,origin:'answer',cache:{read:30,write:12}},
+  ]};
+  const first=await fx.api('session/import',backup);
+  await fx.api('session/import',backup);
+  const {boot}=await fx.api('workspace?session='+first.id);
+  const options={from:created-1000,to:created+1000,timezone:'UTC',scope:'project'};
+  const report=await fx.api('usage/report?'+new URLSearchParams(options));
+  assert.equal(report.totals.measured,1);
+  assert.equal(report.totals.input,100);
+  assert.deepEqual(report.totals.cache,{read:30,write:12,input:100,turns:1});
+  assert.deepEqual(boot.usage,report.totals);
+  assert.deepEqual(boot.coreUsage,report.totals);
+});
+
+test('missing confirmation fields cannot uncheck a TODO or reject a pending plan',async t=>{
+  const fx=await fixture(t),session=fx.sid;
+  await fx.api('task',{session,action:'add',text:'Done'});
+  const view=()=>fx.api('session?id='+session);
+  const {id}= (await view()).tasks[0];
+  await fx.api('task',{session,action:'toggle',id,done:true});
+  await setupModel(t,fx,[fenced('Next steps',{tasks:['Review']})]);
+  okEnd(await frames(await send(fx,'plan')));
+  const plan=(await view()).plans[0].id;
+  for (const data of [undefined,'false',null,0]) {
+    assert.equal((await fx.raw('task',{session,action:'toggle',id,done:data})).status,400);
+    assert.equal((await fx.raw('plan',{session,id:plan,accept:data})).status,400);
+  }
+  const saved=await view();
+  assert.equal(saved.tasks[0].done,1);
+  assert.equal(saved.plans[0].status,'pending');
+  await fx.api('task',{session,action:'toggle',id,done:false});
+  await fx.api('plan',{session,id:plan,accept:false});
+  assert.equal((await view()).plans[0].status,'rejected');
+});
+
+test('theme and component selection changes invalidate other windows of this project only',async t=>{
+  const fx=await fixture(t), daily=await fx.daily();
+  const activity=async target=>(await target.api('sync/activity?session='+target.sid)).pluginRevision;
+  const initial=await activity(daily);
+  const component={...exampleTheme,id:'other-composer',theme:undefined,
+    customization:{api:1,permission:'ui.customization',components:{composer:{style:{radius:10}}}}};
+  const theme=await enableRuntimePlugin(fx,exampleTheme.id,undefined,exampleTheme);
+  const widget=await enableRuntimePlugin(fx,component.id,undefined,component);
+  const change=async data=>{
+    const before=await activity(fx);
+    await fx.api('plugin',data);
+    assert.notEqual(await activity(fx),before);
+    assert.equal(await activity(daily),initial);
+  };
+  await change({action:'theme',id:''});
+  await change({action:'theme',...theme});
+  await change({action:'components-reset',...widget});
+  await change({action:'components-apply',...widget});
+});
+
+test('concurrent runtime edits detect conflicts per component and save all changes atomically', async t=>{
+  const fx=await fixture(t);
+  const first=await enableRuntimePlugin(fx,'first-storage',{storage:{images:'binary'},session:{order:'title'}});
+  const second=await enableRuntimePlugin(fx,'second-storage',{storage:{images:'inline'}});
+  const read=async ()=>(await fx.api('overview')).runtimePlugins;
+  const update=(selections,expectedRevisions)=>fx.raw('plugin/runtime',{selections,expectedRevisions});
+  assert.ok((await update({storage:first},{storage:null})).ok);
+  assert.ok((await update({storage:second},{storage:first.revision})).ok);
+  const stale=await update({session:first,storage:null},{session:null,storage:first.revision});
+  assert.equal(stale.status,409);
+  assert.equal((await stale.json()).code,'plugin_changed');
+  assert.deepEqual(await read(),{storage:second.id});
+  assert.ok((await update({session:first},{session:null})).ok);
+  assert.deepEqual(await read(),{storage:second.id,session:first.id});
+  assert.ok((await update({storage:null},{storage:second.revision})).ok);
+  assert.deepEqual(await read(),{session:first.id});
+  await fx.api('plugin',{action:'disable',...first});
+  assert.deepEqual(await read(),{});
+});
+
+test('local history refresh follows committed changes in the selected project without reordering sessions', async t=>{
+  const {trackHistory}=await import('../dist/server/history.js');
+  const dir=fs.mkdtempSync(path.join(os.tmpdir(),'signal-history-'));
+  const store=await Store.open(path.join(dir,'test.sqlite'));
+  t.after(()=>{store.db.close();fs.rmSync(dir,{recursive:true,force:true});});
+  const revision=trackHistory(store.db);
+  const project=store.openProject(dir);
+  const other=store.openProject(fs.mkdtempSync(path.join(dir,'other-')));
+  const session=store.sessions(project.id)[0];
+  const before=revision(project.id);
+  const otherBefore=revision(other.id);
+  assert.throws(()=>store.tx(()=>{
+    store.addTask(session.id,'Rolled back');
+    throw Error('rollback');
+  }),/rollback/);
+  assert.equal(revision(project.id),before);
+  store.addTask(session.id,'Visible');
+  assert.ok(revision(project.id)>before);
+  assert.equal(revision(other.id),otherBefore);
+  assert.equal(store.getSession(project.id,session.id).updated,session.updated);
+  assert.equal(store.db.prepare("SELECT name FROM sqlite_schema WHERE name='history_changes'").get(),undefined);
 });

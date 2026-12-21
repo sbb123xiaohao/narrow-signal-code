@@ -8,7 +8,7 @@ type Info={session?:string;run?:string;mode?:string;step?:number;plugin?:string;
 
 // Keep the built-in observer local and outcome-only. In particular, a tool's
 // error string must never become free-form content in the activity history.
-const outcomes=new Set(['done','complete','failed','error','review','cancelled','truncated','interrupted',
+const outcomes=new Set(['done','complete','unverified','failed','error','review','cancelled','truncated','interrupted',
   'paused','readOnly','blocked','context','stalled','stepBudget','costBudget','tokenBudget','unknownUsage',
   'tool_cancelled','isolated_timeout','isolated_exit','permission_denied']);
 const changeTypes=new Set(['git.init','git.stage','git.unstage','git.commit','git.branch','git.switch',

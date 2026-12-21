@@ -4,11 +4,12 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { pipeline } from 'node:stream/promises';
-import { Problem, nonempty, str } from '../shared/contracts.js';
+import { Problem, nonempty, requiredText, storedText, str } from '../shared/contracts.js';
 import type { CloudConnection, ConnectionsSnapshot, Core, LoginStartupStatus, Overview, Project, Provider, WorkspaceBoot, WorkspaceSnapshot, WslDistribution } from '../shared/contracts.js';
 import { normalizeProvider } from './store.js';
 import { sourceKit } from './archive.js';
-import { readSource, scan } from './files.js';
+import { digest, FILE_LIMIT, readSource, scan } from './files.js';
+import { readInspection } from './workspace-tools.js';
 import { previewEditMerge, reviewEdits } from './edits.js';
 import { modelCatalog, providerKey, withProvider } from './providers.js';
 import { gitAction,gitBusy } from './git-workspace.js';
@@ -28,12 +29,11 @@ import { OpenClaw } from './openclaw.js';
 import { pluginFitsCore, pluginManifestLimit, pluginUsesNode } from '../shared/plugins.js';
 import { version } from '../shared/version.js';
 import { approvalModes, sandboxModes } from '../shared/permissions.js';
-import { webSearchAvailable } from './web-search.js';
 import { changeTask, reviewTask } from './tasks.js';
 import { extractDocument } from './documents.js';
 import { renderWord } from './word-layout.js';
 import { documentLimit } from '../shared/documents.js';
-import { searchHistory } from './history.js';
+import { searchHistory, trackHistory } from './history.js';
 import { ReminderScheduler } from './reminders.js';
 import type { NativeReminders } from './reminders.js';
 import { ScheduledMessages } from './scheduled-messages.js';
@@ -41,12 +41,12 @@ import { parseSkillDraft, skillInstructions } from './skill-draft.js';
 import { listSkills } from './skills.js';
 import { usageReport } from './usage-report.js';
 import { providerAccount } from './provider-account.js';
-import { exportSession, importSession } from './session-archive.js';
+import { exportSession, importSession, removalPreview } from './session-archive.js';
 import { sessionArchiveLimit } from '../shared/session-archive.js';
 import type { NativeScheduler } from '../desktop/scheduler.js';
 import type { desktopShortcutPreferences } from '../desktop/shortcut-preferences.js';
 import { workspaceHome } from './schedule-tick.js';
-import type { ModelVault } from './model-vault.js';
+import { providerLimit, saveWithVault, type ModelVault, type VaultUpdate } from './model-vault.js';
 import type { UpdateControl } from './update-control.js';
 import { openWorkspace } from './workspace-runtime.js';
 import type { WorkspaceLease } from './workspace-runtime.js';
@@ -81,13 +81,25 @@ export async function startServer(o:Options={}) {
 
 async function startWorkspaceServer(workspace:Awaited<ReturnType<typeof openWorkspace>>,o:Options) {
   const {dir,work,daily}=workspace;
-  const {cores,isLegacyStarter}=openInteractiveCores(workspace,o.root,o.modelVault);
+  const chatGpt = new ChatGptPlan(dir, o.chatGptProtection);
+  const {cores,isLegacyStarter}=openInteractiveCores(workspace,o.root,o.modelVault,chatGpt);
   const runtimes=Object.values(cores);
+  const historyRevision = {work:trackHistory(work.db), daily:trackHistory(daily.db)};
+  const uiRevision = (core:Core, project:string) => [pluginRevision(cores[core].store,project),
+    ...runtimes.map(runtime => runtime.store.kv('petRevision',''))].join('.');
+  function petCatalog(key: string | null) {
+    const sources = runtimes.flatMap(runtime => runtime.plugins.petSources());
+    const choices = sources.map(({key,name}) => ({key,name}));
+    const selected = key ? sources.find(item => item.key === key) : sources[0];
+    const appearance = selected?.read();
+    return {choices, selected: selected && appearance ? {
+      key: selected.key, pet: appearance.pet, image: appearance.images?.pet,
+    } : undefined};
+  }
   const controllers=new Set<AbortController>();
   const requests=new Set<Promise<void>>();
   const openClaw=new OpenClaw();
   const reminders=new ReminderScheduler({work,daily},o.nativeReminders);
-  const chatGpt = new ChatGptPlan(dir, o.chatGptProtection);
   const schedules=new ScheduledMessages(cores,chatGpt);
   let registering=false;
   let active=false;
@@ -192,7 +204,12 @@ async function startWorkspaceServer(workspace:Awaited<ReturnType<typeof openWork
             const account=accounts.find(item=>item.id===p.planAccount);
             return {...p,hasKey:account?.sharing===true,planLabel:account?.label};
           }
-          return {...p,hasKey:Boolean(tokenFor(p)),rememberedKey:saved?.get(p.id)?.base===p.base};
+          // Group only profiles that can use the same connection. Matching a
+          // URL alone would mix accounts. Never send credentials to the UI.
+          const source=s.providers.find(other=>other.kind===p.kind && other.base===p.base &&
+            other.env===p.env && other.name===p.name && keys.get(other.id)===keys.get(p.id));
+          return {...p,hasKey:Boolean(tokenFor(p)),rememberedKey:saved?.get(p.id)?.base===p.base,
+            ...(source && source.id!==p.id ? {modelSourceId:source.id} : {})};
         })};
       };
       function projectOverview(project: Project): Overview {
@@ -248,31 +265,49 @@ async function startWorkspaceServer(workspace:Awaited<ReturnType<typeof openWork
         }
         throw new Problem(400,'invalid_input');
       }
+      if (route === '/api/web-search') {
+        if (method === 'GET') return json(res,plugins.search.view());
+        if (method !== 'POST') throw new Problem(405,'method');
+        if (!active) throw new Problem(503,'workspace_starting');
+        return json(res,plugins.search.save(await readBody(req,4096)));
+      }
       if(method==='POST'&&route==='/api/desktop/shortcuts') {
         if(!o.desktopShortcuts)throw new Problem(404,'missing');
         return json(res,o.desktopShortcuts.change(await readBody(req,4096)));
       }
       const projectId=req.headers['x-nuvora-project'];
-      const project=typeof projectId==='string'&&projectId?store.project(projectId):cores[core].project;
+      const currentProject=typeof projectId==='string'&&projectId?store.project(projectId):cores[core].project;
       if(method==='GET'&&(route==='/api/bootstrap'||route==='/api/workspace')) {
         const includeWorkspace=route==='/api/workspace';
         const {connections,settings}=await connectionState(core, includeWorkspace?[]:undefined);
         const selected=store.kv('selectedProject','');
         const allProjects=store.db.prepare('SELECT * FROM projects ORDER BY rowid DESC').all() as unknown as Project[];
         const projects=allProjects.filter(item=>core!=='work'||!isLegacyStarter(item.root)||isLegacyStarter(selected));
+        // Restoring an existing tab is read-only. Never open a new folder or
+        // change the launch default on behalf of another window.
+        let project=currentProject;
+        const resume=includeWorkspace && core==='work' && !projectId && currentProject && url.searchParams.get('resumeProject');
+        if(resume && resume!==currentProject?.id) {
+          const prior=projects.find(item=>item.id===resume);
+          if(prior)try {
+            if(fs.statSync(prior.root).isDirectory() && fs.realpathSync.native(prior.root)===prior.root)project=prior;
+          }catch { /* A moved or offline folder cannot be resumed. */ }
+        }
         const sessions=project?store.sessions(project.id):[];
         const usage=project?store.usage(project.id):{input:0,output:0,cost:0,turns:0,measured:0,outputMeasured:0,priced:0};
         const allUsage=includeWorkspace||url.searchParams.get('usage')==='core'
           ? (allProjects.length===1&&allProjects[0].id===project?.id?usage:store.usage()) : undefined;
         const boot: WorkspaceBoot={core,project,projects,sessions,settings:settingsView(settings),
-          pluginRevision:project ? pluginRevision(store, project.id) : undefined,
+          pluginRevision:project ? uiRevision(core, project.id) : undefined,
+          historyRevision:project ? historyRevision[core](project.id) : undefined,
           usage,coreUsage:allUsage,
-          nativePicker:core==='work'&&Boolean(o.pickDirectory),webSearchAvailable:webSearchAvailable(),
+          nativePicker:core==='work'&&Boolean(o.pickDirectory),webSearchAvailable:!!plugins.searchRoute(project?.id), webSearch:plugins.search.view(),
           nativeTerminal:core==='work'&&Boolean(o.openTerminal),modelKeyStorage:o.modelVault?.supported()??false,
           connections,
           ...(core==='work' ? { restrictedCommands:projectSandbox(store, project) } : {}),
           desktopShortcuts:o.desktopShortcuts?.read(),syncRevision:sync.live.revision,version,...(core==='work'&&project?{editRecovery:editRecoveryConflicts(store,project.id)}:{})};
         if(!includeWorkspace) return json(res,boot);
+        if (url.searchParams.get('overview') !== '0') boot.pets = petCatalog(url.searchParams.get('pet'));
         const snapshot: WorkspaceSnapshot={boot};
         if(project) {
           const preferred=url.searchParams.get('session');
@@ -283,6 +318,7 @@ async function startWorkspaceServer(workspace:Awaited<ReturnType<typeof openWork
         }
         return json(res,snapshot);
       }
+      const project=currentProject;
       if(method==='POST'&&route==='/api/project') {
         if(core!=='work')throw new Problem(400,'core_mode');
         if(!active)throw new Problem(503,'workspace_starting');
@@ -322,6 +358,8 @@ async function startWorkspaceServer(workspace:Awaited<ReturnType<typeof openWork
         const b=await readBody(req);
       if(route==='/api/settings') {
         const settings=store.settings();
+        let vaultUpdate: VaultUpdate | undefined;
+        let keyUpdate: {id: string; value?: string} | undefined;
         if(b.sandboxMode!==undefined) {
           if(core!=='work'||!sandboxModes.includes(b.sandboxMode))throw new Problem(400,'invalid_input');
           settings.sandboxMode=b.sandboxMode;
@@ -355,34 +393,35 @@ async function startWorkspaceServer(workspace:Awaited<ReturnType<typeof openWork
           if (p.kind==='chatgpt' && (b.key!==undefined || b.copyKeyFrom!==undefined || b.rememberKey===true ||
               !chatGpt.view(Boolean(o.openExternal)).accounts.some(account=>account.id===p.planAccount && account.sharing)))
             throw new Problem(403,'chatgpt_scope');
-          if(i===-1&&settings.providers.length>=64) throw new Problem(400,'invalid_input');
+          if(i===-1&&settings.providers.length>=providerLimit) throw new Problem(400,'invalid_input');
           if(i>=0&&b.copyKeyFrom!==undefined) throw new Problem(400,'invalid_input');
           const newKey=b.key===undefined?copiedModelKey(settings.providers,p,b.copyKeyFrom):str(b.key,6000);
           const previous=settings.providers[i];
           const changed=previous&&(previous.base!==p.base||previous.kind!==p.kind);
           if(b.rememberKey!==undefined&&typeof b.rememberKey!=='boolean')throw new Problem(400,'invalid_input');
-          const remembered=o.modelVault?.read(core).get(p.id);
           if(b.rememberKey===true){
             const value=newKey??(!changed?keys.get(p.id):undefined);
             if(!value||!o.modelVault?.supported())throw new Problem(409,'key_storage');
-            try{o.modelVault.set(core,p.id,{base:p.base,key:value});}
-            catch{throw new Problem(409,'key_storage');}
-          }else if(remembered&&(b.rememberKey===false||changed||newKey!==undefined)){
-            try{o.modelVault!.set(core,p.id);}
-            catch{throw new Problem(409,'key_storage');}
+            vaultUpdate={vault:o.modelVault,core,id:p.id,entry:{base:p.base,key:value}};
+          }else if((b.rememberKey===false||changed||newKey!==undefined)&&o.modelVault?.read(core).has(p.id)){
+            vaultUpdate={vault:o.modelVault,core,id:p.id};
           }
           if(i<0) settings.providers.push(p);
           else {
-            if(changed) keys.delete(p.id);
             if(p.contextLimit===undefined&&previous.contextLimit!==undefined)p.contextLimit=previous.contextLimit;
             settings.providers[i]=p;
           }
-          if(newKey!==undefined) { if(newKey) keys.set(p.id,newKey);else keys.delete(p.id); }
+          if(changed||newKey!==undefined) keyUpdate={id:p.id,value:newKey};
         }
         if(b.active!==undefined) { if(!settings.providers.some(p=>p.id===b.active)) throw new Problem(400,'invalid_input');settings.active=b.active; }
         if(b.trim!==undefined) settings.trim=b.trim===true;
         if(b.approval!==undefined) {if(!approvalModes.includes(b.approval)) throw new Problem(400,'invalid_input');settings.approval=b.approval;}
-        store.put('settings',settings);return json(res,settingsView());
+        saveWithVault(store,()=>store.put('settings',settings),vaultUpdate);
+        if(keyUpdate) {
+          if(keyUpdate.value) keys.set(keyUpdate.id,keyUpdate.value);
+          else keys.delete(keyUpdate.id);
+        }
+        return json(res,settingsView());
       }
       if(route==='/api/models') {
         const p=normalizeProvider(b.provider);
@@ -452,7 +491,8 @@ async function startWorkspaceServer(workspace:Awaited<ReturnType<typeof openWork
         if(route==='/api/sync/activity'){
           const id=url.searchParams.get('session');
           const session=id?store.getSession(project.id,id):undefined;
-          return json(res,{revision:sync.live.revision,pluginRevision:pluginRevision(store,project.id),
+          return json(res,{revision:sync.live.revision,pluginRevision:uiRevision(core,project.id),
+            historyRevision:historyRevision[core](project.id),
             sessionUpdated:session?.updated,status:session?sync.live.state(session.id):undefined});
         }
         if(route==='/api/schedules')return json(res,schedules.list(core,project.id));
@@ -462,8 +502,20 @@ async function startWorkspaceServer(workspace:Awaited<ReturnType<typeof openWork
         if(route==='/api/plugin/catalog') return json(res,await cores[core].catalog.browse(project.id));
         if(route==='/api/plugin/folders') return json(res,pluginFolders(dir,core==='work'?project.root:undefined,core));
         if(route==='/api/overview') return json(res,projectOverview(project));
-        if(route==='/api/file'&&core==='work') return json(res,{text:readSource(project.root,url.searchParams.get('path')??'')});
+        if(route==='/api/file'&&core==='work') {
+          const file=url.searchParams.get('path')??'';
+          if(url.searchParams.get('preview')!=='1')return json(res,{text:readSource(project.root,file)});
+          let text:string;
+          try { text=readSource(project.root,file)!; }
+          catch(error) {
+            if(!(error instanceof Problem) || error.code!=='file_large')throw error;
+            text=readInspection(project.root,file);
+          }
+          const bytes=Buffer.byteLength(text);
+          return json(res,{text,bytes,version:digest(text),canAttach:bytes<=FILE_LIMIT});
+        }
         if(route==='/api/session') return json(res,store.view(project.id,url.searchParams.get('id')??''));
+        if(route==='/api/session/removal')return json(res,removalPreview(store,project.id,nonempty(url.searchParams.get('id'),80)));
         if(route==='/api/session/archive') {
           const format=url.searchParams.get('format');
           if(format!=='json'&&format!=='md')throw new Problem(400,'invalid_input');
@@ -475,8 +527,17 @@ async function startWorkspaceServer(workspace:Awaited<ReturnType<typeof openWork
         }
         if(route==='/api/usage/report') return json(res,usageReport(store,project.id,url.searchParams));
         if(route==='/api/history/search') {
-          const query=nonempty(url.searchParams.get('q'),100);
-          return json(res,{matches:searchHistory(store.db,project.id,query,url.searchParams.get('scope')==='attachments')});
+          const query=requiredText(url.searchParams.get('q'),100);
+          const scope=url.searchParams.get('scope');
+          if(scope!==null&&scope!=='attachments')throw new Problem(400,'invalid_input');
+          const session=url.searchParams.has('session')?store.getSession(project.id,nonempty(url.searchParams.get('session'),80)).id:undefined;
+          return json(res,searchHistory(store.db,project.id,query,scope==='attachments',session,url.searchParams.get('cursor')??undefined));
+        }
+        if(route==='/api/history/attachment') {
+          const session=store.getSession(project.id,nonempty(url.searchParams.get('session'),80));
+          const part=url.searchParams.get('part');
+          if(!part||!/^(0|[1-9]\d?)$/.test(part))throw new Problem(400,'invalid_input');
+          return json(res,store.attachment(session.id,nonempty(url.searchParams.get('message'),80),Number(part)));
         }
         throw new Problem(404,'missing');
       }
@@ -523,8 +584,10 @@ async function startWorkspaceServer(workspace:Awaited<ReturnType<typeof openWork
       }
       if(route==='/api/session/new') return json(res,{id:store.session(project.id,str(b.title??'',120))});
       if(route==='/api/session/companion') {
-        if(core!=='daily')throw new Problem(400,'core_mode');
-        return json(res,{id:store.companionSession(project.id,nonempty(b.title,120))});
+        // Compatibility with older clients. Never create a separate pet session.
+        const main = store.sessions(project.id).find(session => session.main);
+        if (!main) throw new Problem(404,'session_missing');
+        return json(res,{id:main.id});
       }
       if(route==='/api/skill') {
         if(b.action==='create')return json(res,{id:store.saveSkillDraft(project.id,b.name,b.body)});
@@ -545,7 +608,7 @@ async function startWorkspaceServer(workspace:Awaited<ReturnType<typeof openWork
         throw new Problem(400,'invalid_input');
       }
       if(route==='/api/plugin/runtime') {
-        chooseRuntime(store,project.id,b.selections,()=>plugins.list(project.id),core);
+        chooseRuntime(store,project.id,b.selections,()=>plugins.list(project.id),core,b.expectedRevisions);
         return json(res,{ok:true});
       }
       if(route==='/api/plugin') {
@@ -639,6 +702,11 @@ async function startWorkspaceServer(workspace:Awaited<ReturnType<typeof openWork
         return json(res,plugins.permissions.reviewProjectPolicy(project,b.accept,nonempty(b.hash,64)));
       }
       const session=store.getSession(project.id,nonempty(b.session,80));
+      if (route === '/api/web-search/open') {
+        if (!o.openExternal) throw new Problem(400,'invalid_input');
+        await o.openExternal(plugins.search.sourceUrl(session.id,nonempty(b.id,80),b.index));
+        return json(res,{ok:true});
+      }
       if (core==='work' && route==='/api/git') {
         const controller=new AbortController();
         controllers.add(controller);
@@ -676,12 +744,14 @@ async function startWorkspaceServer(workspace:Awaited<ReturnType<typeof openWork
         const duplicate=typeof b.id==='string' && store.db.prepare('SELECT id FROM messages WHERE id=? AND session=?').get(b.id,session.id);
         const resumed=core==='work' && b.resumeMessage!==undefined && !duplicate ? resumeStep(store,session.id,project.root,b as Prompt) : undefined;
         const raw=resumed?.raw??b as Prompt;
+        if (!resumed && raw.workChecks === undefined) raw.workChecks = core === 'work';
+        if (!resumed && raw.webSearch === undefined) raw.webSearch = !!plugins.searchRoute(project.id);
         const request={store,plugins,project,session,raw,settings,provider,resumed};
         const checkSandbox=()=>core==='work'&&raw.mode==='build'&&raw.restrictedCommands===true
           ?projectSandbox(store, project, true):undefined;
         if(route.endsWith('/context')){
           const sandbox=await checkSandbox();
-          return json(res,context({...request,sandbox}));
+          return json(res,await context({...request,sandbox}));
         }
         const recordUsage=sync.usageRecorder();
         const {controller:ac,release}=runs.start(session.id);
@@ -745,6 +815,8 @@ async function startWorkspaceServer(workspace:Awaited<ReturnType<typeof openWork
           throw new Problem(409,'session_busy');
         if(core==='work')ensureEditRecovery(store,project.id);
         store.tx(()=>{
+          if(b.expectedRevision!==undefined && b.expectedRevision!==removalPreview(store,project.id,session.id).revision)
+            throw new Problem(409,'session_contents_changed');
           if(route.endsWith('/clear')) {
             sync.live.detach(session.id,true);
             for(const table of ['messages','tasks','plans','edits','agent_inputs','agent_runs','session_forks','investigations','hook_events']) store.db.prepare('DELETE FROM '+table+' WHERE session=?').run(session.id);
@@ -759,7 +831,11 @@ async function startWorkspaceServer(workspace:Awaited<ReturnType<typeof openWork
       }
       if(route==='/api/session/metadata') {
         if(b.action==='rename') {
-          store.db.prepare('UPDATE sessions SET title=? WHERE id=?').run(nonempty(b.title,120),session.id);
+          const title=requiredText(b.title,120);
+          const expected=b.expectedTitle===undefined?session.title:storedText(b.expectedTitle,150);
+          const row=store.db.prepare('UPDATE sessions SET title=? WHERE id=? AND (title=? OR title=?)')
+            .run(title,session.id,expected,title);
+          if(!row.changes)throw new Problem(409,'session_title_changed');
         } else if(b.action==='pin'&&typeof b.pinned==='boolean'&&!session.main) {
           store.db.prepare('UPDATE sessions SET pinned=? WHERE id=?').run(Number(b.pinned),session.id);
         } else throw new Problem(400,'invalid_input');
@@ -776,6 +852,7 @@ async function startWorkspaceServer(workspace:Awaited<ReturnType<typeof openWork
       }
       if(route==='/api/plan') {
         if(core!=='work') throw new Problem(400,'core_mode');
+        if(typeof b.accept!=='boolean') throw new Problem(400,'invalid_input');
         store.tx(()=>{
           const plan=store.db.prepare('SELECT * FROM plans WHERE id=? AND session=?').get(nonempty(b.id,80),session.id);
           if(!plan) throw new Problem(404,'missing');

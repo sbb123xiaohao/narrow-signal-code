@@ -1,9 +1,9 @@
-import { randomUUID } from 'node:crypto';
-import { Problem, nonempty } from '../shared/contracts.js';
+import { Problem, nonempty, requiredText } from '../shared/contracts.js';
 import type { Core } from '../shared/contracts.js';
 import { nextOccurrence } from '../shared/schedules.js';
 import type { Reminder, ScheduleTiming } from '../shared/schedules.js';
-import { resumeDue, timingFrom } from './schedule-timing.js';
+import { creationId, resumeDue, timingFrom } from './schedule-timing.js';
+import { digest } from './files.js';
 import type { Store } from './store.js';
 
 export interface DueReminder {
@@ -22,6 +22,11 @@ type StoredReminder = ScheduleTiming & {
   last_delivered: number | null; desktop_notified: number | null; claim_started: number | null;
 };
 type NotificationRow = StoredReminder & { projectName: string };
+
+function revision(row:StoredReminder) {
+  return digest(JSON.stringify([row.id,row.title,row.due,row.repeat,row.timezone,row.anchor,row.paused,
+    row.last_delivered,row.desktop_notified]));
+}
 
 function delivered(row: StoredReminder) {
   return row.repeat === 'once' && (row.last_delivered !== null || row.desktop_notified !== null);
@@ -66,10 +71,11 @@ export class ReminderScheduler {
   }
 
   list(core: Core, project: string): Reminder[] {
-    const rows = this.stores[core].db.prepare(`SELECT id,title,due,repeat,timezone,paused,desktop_notified AS desktopNotified,
-      coalesce(last_delivered,desktop_notified) AS lastDelivered FROM reminders WHERE project=? ORDER BY due,id`)
-      .all(project) as unknown as (Omit<Reminder, 'paused'> & { paused: number })[];
-    return rows.map(row => ({ ...row, paused: Boolean(row.paused) }));
+    const rows = this.stores[core].db.prepare('SELECT * FROM reminders WHERE project=? ORDER BY due,id')
+      .all(project) as unknown as StoredReminder[];
+    return rows.map(row => ({ id:row.id, title:row.title, due:row.due, repeat:row.repeat, timezone:row.timezone,
+      desktopNotified:row.desktop_notified, lastDelivered:row.last_delivered??row.desktop_notified,
+      paused:Boolean(row.paused), revision:revision(row) }));
   }
 
   action(core: Core, project: string, body: Record<string, unknown>) {
@@ -84,23 +90,31 @@ export class ReminderScheduler {
       }));
     }
     if (action === 'add') {
-      const { due, repeat, timezone, anchor } = timingFrom(body);
-      const id = randomUUID();
-      store.db.prepare('INSERT INTO reminders(id,project,title,due,repeat,timezone,anchor) VALUES(?,?,?,?,?,?,?)')
-        .run(id, project, nonempty(body.title, 240), due, repeat, timezone, anchor);
-      return { ok: true, id };
+      const id=creationId('reminder',project,body.requestId);
+      const title=requiredText(body.title,240);
+      return store.tx(()=>{
+        const previous=store.db.prepare('SELECT * FROM reminders WHERE id=? AND project=?').get(id,project) as StoredReminder|undefined;
+        const {due,repeat,timezone,anchor}=timingFrom(body,previous);
+        if(previous){
+          if(previous.title!==title)throw new Problem(409,'schedule_changed');
+        }else store.db.prepare('INSERT INTO reminders(id,project,title,due,repeat,timezone,anchor) VALUES(?,?,?,?,?,?,?)')
+          .run(id,project,title,due,repeat,timezone,anchor);
+        return {ok:true,id};
+      });
     }
     if (action !== 'edit' && action !== 'remove' && action !== 'pause' && action !== 'resume')
       throw new Problem(400, 'invalid_input');
     const id = nonempty(body.id, 80);
     return store.tx(() => {
-      const row = store.db.prepare('SELECT * FROM reminders WHERE id=? AND project=?').get(id, project) as StoredReminder | undefined;
+      const current = () => store.db.prepare('SELECT * FROM reminders WHERE id=? AND project=?').get(id, project) as StoredReminder | undefined;
+      const row = current();
       if (!row && action === 'remove') return { ok: true };
       if (!row) throw new Problem(404, 'missing');
+      if (body.expectedRevision!==undefined && body.expectedRevision!==revision(row)) throw new Problem(409,'schedule_changed');
       if (row.claim_started !== null && row.claim_started > Date.now() - deliveryLease) throw new Problem(409, 'changed');
       if (action === 'remove') store.db.prepare('DELETE FROM reminders WHERE id=?').run(id);
       else if (action === 'edit') {
-        const title = nonempty(body.title, 240);
+        const title = requiredText(body.title, 240);
         if (body.due === undefined) store.db.prepare('UPDATE reminders SET title=? WHERE id=?').run(title, id);
         else {
           const { due, repeat, timezone, anchor } = timingFrom(body);
@@ -112,7 +126,7 @@ export class ReminderScheduler {
         if (action === 'pause') store.db.prepare('UPDATE reminders SET paused=1 WHERE id=?').run(id);
         else if (row.paused) store.db.prepare('UPDATE reminders SET paused=0,due=? WHERE id=?').run(resumeDue(row), id);
       } else throw new Problem(409, 'changed');
-      return { ok: true };
+      return { ok: true, revision: action==='remove' ? undefined : revision(current()!) };
     });
   }
 

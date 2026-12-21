@@ -52,6 +52,43 @@ type Command = {
   run: () => void;
 };
 
+// These popovers contain a mix of buttons and native form controls. Keep Tab
+// and native selection behavior, and add arrow navigation to the visible items.
+function navigatePopover(event: KeyboardEvent) {
+  if (event.altKey || event.ctrlKey || event.metaKey || event.shiftKey) return false;
+  const target = event.composedPath()[0];
+  if (!(target instanceof HTMLElement)) return false;
+  const key = event.key;
+  const trigger = target.closest<HTMLButtonElement>('button[popovertarget]');
+  const panel = trigger?.popoverTargetElement ?? target.closest('[popover]:popover-open');
+  if (!(panel instanceof HTMLElement) || !panel.matches('.session-action-menu,.workspace-tools,.compose-options')) return false;
+  const open = panel.matches(':popover-open');
+  if (open && key === 'Escape') {
+    event.preventDefault();
+    panel.hidePopover();
+    document.querySelector<HTMLButtonElement>('button[popovertarget="' + CSS.escape(panel.id) + '"]')?.focus();
+    return true;
+  }
+  if (target.matches('select,textarea,input:not([type=checkbox])')) return false;
+  if (trigger && (key === 'Enter' || key === ' ')) {
+    event.preventDefault();
+    if (event.repeat) return true;
+    trigger.click();
+    if (open) return true;
+  } else if (key === 'ArrowDown' || key === 'ArrowUp' || (open && (key === 'Home' || key === 'End'))) {
+    event.preventDefault();
+    if (!open) trigger?.click();
+  } else return false;
+  const items = [...panel.querySelectorAll<HTMLElement>('button:enabled, input[type=checkbox]:enabled, summary, select:enabled')]
+    .filter(item => item.checkVisibility({visibilityProperty:true}) && !item.closest('[inert]'));
+  const index = items.indexOf(target);
+  const last = items.length - 1;
+  const next = key === 'End' ? last : key === 'Home' ? 0 : key === 'ArrowUp' ?
+    (index <= 0 ? last : index - 1) : (index >= last ? 0 : index + 1);
+  items[next]?.focus();
+  return true;
+}
+
 export function shortcutKeyHandler(binding: (id: ShortcutId) => string | null, handlers: Record<ShortcutId, Command>) {
   return (event: KeyboardEvent) => {
     if (event.defaultPrevented || shortcutIsComposing(event)) return;
@@ -61,7 +98,7 @@ export function shortcutKeyHandler(binding: (id: ShortcutId) => string | null, h
       else keepTabInDialog(event, dialog);
       return;
     }
-    if (event.repeat || !document.hasFocus() || document.visibilityState === 'hidden') return;
+    if (!document.hasFocus() || document.visibilityState === 'hidden' || navigatePopover(event) || event.repeat) return;
     const shortcut = shortcutFromEvent(event);
     if (!shortcut) return;
     const target = event.composedPath()[0];

@@ -1,17 +1,18 @@
 import { workspace } from './state.js';
-import { mediaSlots, personalAsset, petPlugins, petSourceKey, pref } from './appearance.js';
+import { mediaSlots, personalAsset, pref } from './appearance.js';
 import { t } from './i18n.js';
-import { E, api, btn, core, icon, opts, projectId } from './ui.js';
+import { E, api, btn, icon, opts } from './ui.js';
 import type { LoginStartupStatus } from '../shared/contracts.js';
 import {readRelease,releasePanel} from './updates.js';
 import type {} from '../shared/window-controller.js';
-import { petPreview, syncDesktopCompanion } from './companion.js';
+import { floatingPetChanged, petPreview, syncDesktopCompanion } from './companion.js';
 
 let startup:LoginStartupStatus={supported:false,enabled:false};
 let scheduler:LoginStartupStatus={supported:false,enabled:false};
 let desktopPetVisible = false;
 export function updateDesktopPetVisibility(visible: boolean) {
   desktopPetVisible = visible;
+  floatingPetChanged(visible);
   const toggle = document.querySelector<HTMLInputElement>('[data-act="personal-desktop-pet"]');
   if (toggle) toggle.checked = visible;
 }
@@ -85,32 +86,48 @@ export function personalization() {
         ${toggle('startupGreeting',pref('greeting')==='on','personal-toggle','greeting','appearance')}
       </div>
     </section>
+    <section class="preferences-section" aria-labelledby="reply-heading">
+      <h4 id="reply-heading">${E(t('component.generation'))}</h4>
+      <div class="general-group">
+        ${toggle('replyPhrases',pref('replyPhrases')==='on','personal-toggle','replyPhrases','chat','replyPhrasesHelp')}
+      </div>
+    </section>
     ${releasePanel()}
   </div>`;
 }
 
 export function desktopPetSettings() {
   const overview = workspace().overview();
-  const pets = petPlugins(overview);
+  const catalog = workspace().boot()?.pets;
   const sources: string[][] = [
-    ['', t('petFollowTheme')], [':builtin', t('petBuiltin')],
-    ...pets.map(plugin => [plugin.id, plugin.name]),
+    [':builtin', t('petBuiltin')],
+    ...(catalog?.choices.map(pet => [pet.key, pet.name]) ?? []),
   ];
   const hasExample = overview?.plugins.some(plugin => plugin.manifest.id === 'pocket-cat');
-  return `<div class="personal-settings"><h3>${E(t('desktopPet'))}</h3>
-    <section class="preference" aria-label="${E(t('desktopPet'))}">
+  return `<div class="personal-settings personal-preferences pet-settings">
+    <div class="preferences-page-heading"><h3>${E(t('desktopPet'))}</h3></div>
+    <section class="preferences-section" aria-label="${E(t('petPreview'))}">
       ${petPreview()}
-      ${overview && pets.length ? `<label class="preference-row pet-source"><span>${E(t('petSource'))}</span>
-        <select id="pet-source">${opts(sources, pref(petSourceKey(core, projectId)))}</select></label>` : ''}
-      <label class="preference-row pet-source"><span>${E(t('petFrequency'))}</span>
-        <select id="pet-frequency">${opts([['occasionally', t('petOccasional')], ['rarely', t('petRare')], ['off', t('petOff')]], pref('petFrequency'))}</select>
-      </label>
-      ${toggle('petFollow',pref('petFollow')==='on','personal-toggle','petFollow')}
-      ${toggle('pet',pref('pet')==='on','personal-toggle','pet')}
-      ${window.nuvoraWindow?.desktopPetVisible ? `${toggle('desktopPetShow',desktopPetVisible,'personal-desktop-pet')}<p class="hint">${E(t('desktopPetHelp'))}</p>` : ''}
-      <div class="pet-plugin-help"><p class="hint">${E(t('petPluginHelp'))}</p>
-        ${overview && !hasExample ? btn('plugin-pet-example', t('petExample'), 'pet') : ''}
-        ${overview ? btn('plugin-list', t('pluginManage'), 'plugin') : ''}</div>
+      <div class="general-group">
+        <label class="preference-row preference-select pet-source"><span>${icon('pet',17)}${E(t('petSource'))}</span>
+          ${sources.length > 1 ? `<select id="pet-source">${opts(sources, catalog?.selected?.key ?? ':builtin')}</select>` :
+            `<span id="pet-source" class="pet-source-name" tabindex="-1">${E(t('petBuiltin'))}</span>`}
+        </label>
+        <label class="preference-row preference-select pet-source"><span>${icon('clock',17)}${E(t('petFrequency'))}</span>
+          <select id="pet-frequency">${opts([['occasionally', t('petOccasional')], ['rarely', t('petRare')], ['off', t('petOff')]], pref('petFrequency'))}</select>
+        </label>
+        ${toggle('petFollow',pref('petFollow')==='on','personal-toggle','petFollow','motion')}
+      </div>
     </section>
+    <section class="preferences-section" aria-labelledby="pet-display">
+      <h4 id="pet-display">${E(t('petDisplay'))}</h4>
+      <div class="general-group">
+        ${toggle('pet',pref('pet')==='on','personal-toggle','pet','chat')}
+        ${window.nuvoraWindow?.desktopPetVisible ? toggle('desktopPetShow',desktopPetVisible,'personal-desktop-pet','','display','desktopPetHelp') : ''}
+      </div>
+    </section>
+    <div class="pet-plugin-help"><p class="hint">${E(t('petPluginHelp'))}</p>
+      ${overview && !hasExample ? btn('plugin-pet-example', t('petExample'), 'pet') : ''}
+      ${overview ? btn('plugin-list', t('pluginManage'), 'plugin') : ''}</div>
   </div>`;
 }

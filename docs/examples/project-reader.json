@@ -2,8 +2,8 @@
   "format": "nuvora-plugin-v2",
   "id": "project-reader",
   "name": "Project Reader",
-  "description": "Read numbered lines from a project file after approval.",
-  "version": "1.0.0",
+  "description": "Read with the host under the alias's own grant. In Build, read passages can become edit targets when enabled for the current run.",
+  "version": "1.0.1",
   "modes": ["plan", "build"],
   "tools": [
     { "id": "read", "files": "workspace", "workspace": "read-lines" }

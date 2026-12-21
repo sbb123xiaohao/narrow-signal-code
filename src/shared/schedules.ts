@@ -10,6 +10,7 @@ export interface ScheduleTiming {
 
 export interface Reminder extends Omit<ScheduleTiming, 'anchor'> {
   id: string;
+  revision: string;
   title: string;
   paused: boolean;
   lastDelivered: number | null;

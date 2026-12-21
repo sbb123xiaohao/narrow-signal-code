@@ -14,6 +14,8 @@ import { desktopUpdates } from '../dist/desktop/updates.js';
 import { schedulerDefinition } from '../dist/desktop/scheduler.js';
 import { scheduleTick } from '../dist/server/schedule-tick.js';
 import { startServer } from '../dist/server/http.js';
+import { desktopModelVault } from '../dist/desktop/model-vault.js';
+import { providerLimit, saveWithVault } from '../dist/server/model-vault.js';
 import { serveSync } from '../dist/sync/service.js';
 import { version } from '../dist/shared/version.js';
 
@@ -50,6 +52,77 @@ test('connection profiles persist per core and reject ambiguous profile IDs', as
     assert.deepEqual((await request('work', 'bootstrap')).connections.cloudConnections, [first, second]);
     await request('work', 'settings', { cloudConnections: [first] });
     assert.equal((await request('work', 'connections')).activeCloudId, first.id);
+  } finally {
+    await app.close();
+  }
+});
+
+test('the desktop vault reopens all model profiles and the separate search entry, even with long values', async t => {
+  const dir = await temporary(t);
+  let oversized = false;
+  const storage = {
+    isEncryptionAvailable: () => true,
+    getSelectedStorageBackend: () => 'test',
+    encryptString: text => oversized ? Buffer.alloc(5 * 1024 * 1024) : Buffer.from(text),
+    decryptString: bytes => bytes.toString('utf8'),
+  };
+  const open = () => desktopModelVault(dir, dir, storage);
+  const vault = open();
+  const expected = new Map();
+  for (let i = 0; i < providerLimit; i++) {
+    const entry = {base:'http://localhost/v1', key:'測'.repeat(3000) + i};
+    vault.set('work', 'test-' + i, entry);
+    expected.set('test-' + i, entry);
+  }
+  const search = {base:'https://example.invalid', key:'test-only'};
+  vault.set('work', 'search:brave', search);
+  expected.set('search:brave', search);
+  assert.deepEqual(open().read('work'), expected);
+  assert.equal(open().read('daily').size, 0);
+  assert.throws(() => vault.set('work', 'extra', search));
+  oversized = true;
+  assert.throws(() => vault.set('work', 'test-0', search));
+  assert.deepEqual(open().read('work'), expected);
+});
+
+test('a rejected settings update leaves both the active model and its saved and session keys untouched', async t => {
+  const dir = await temporary(t);
+  const saved = new Map();
+  let unavailable = false, writes = 0;
+  const vault = {
+    supported: () => true, read: () => new Map(saved),
+    set(_core, id, entry) {
+      writes++;
+      if (unavailable) throw Error('test write failed');
+      if (entry) saved.set(id, entry);
+      else saved.delete(id);
+    },
+  };
+  const app = await startServer({dir,modelVault:vault});
+  try {
+    const request = async (body, status = 200) => {
+      const response = await fetch(app.address + '/api/' + (body ? 'settings' : 'bootstrap'), {
+        method:body ? 'POST' : 'GET',body:JSON.stringify(body),
+        headers:{'X-Nuvora-Client':'workspace','X-Nuvora-Core':'work','Content-Type':'application/json'},
+      });
+      assert.equal(response.status, status);
+      return response.json();
+    };
+    const {settings} = await request();
+    const provider = {...settings.providers[0],kind:'compatible',model:'fixture',env:'',base:'http://localhost:5678/v1'};
+    const before = await request({provider,active:provider.id,key:'test-only',rememberKey:true});
+    await request({provider,key:'invalid-new',rememberKey:true,active:'missing'},400);
+    await request({provider,key:'',rememberKey:false,approval:'unknown'},400);
+    assert.equal(writes,1);
+    assert.deepEqual((await request()).settings, before);
+    unavailable = true;
+    await request({provider:{...provider,model:'replacement'},key:'failed',rememberKey:true},409);
+    assert.deepEqual((await request()).settings, before);
+    assert.equal(saved.get(provider.id).key, 'test-only');
+    unavailable = false;
+    const store = {tx: run => {run(); throw Error('test commit failed');}};
+    assert.throws(() => saveWithVault(store,()=>{}, {vault,core:'work',id:provider.id}), /test commit failed/);
+    assert.equal(saved.get(provider.id).key, 'test-only');
   } finally {
     await app.close();
   }

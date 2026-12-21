@@ -3,32 +3,34 @@ import {ListChecks,X} from 'lucide-solid';
 import {showDialog} from '../web/modal-focus.js';
 import {api} from '../web/ui.js';
 import {err,t} from '../web/i18n.js';
-import type {Investigation} from '../shared/contracts.js';
+import {promptTextLimit,type Investigation} from '../shared/contracts.js';
 
 type Props={session:string; paths:string[]; busy:boolean; model?:string; draft:string; use(text:string):void;open(id:string):void};
 const sourceLabel=(item:Investigation['evidence'][number])=>item.path+':'+item.start+'–'+item.end;
 export function Investigations(props:Props){
-  let dialog!:HTMLDialogElement,disposed=false,seq=0;
+  let dialog!:HTMLDialogElement,disposed=false,seq=0,defaultPaths='';
   const [questions,setQuestions]=createSignal(''),[paths,setPaths]=createSignal(''),[tasks,setTasks]=createSignal<Investigation[]>([]);
   const [busy,setBusy]=createSignal(false),[selected,setSelected]=createSignal<string[]>([]),[error,setError]=createSignal('');
   const lines=(text:string)=>text.split(/\r?\n/).map(x=>x.trim()).filter(Boolean);
   const count=()=>lines(questions()).length;
-  const files=()=>lines(paths()).map(name=>{
+  const files=()=>paths().split(/\r\n?|\n/).filter(name=>name.trim()).map(name=>{
     const match=/^(.*?):(\d+)-(\d+)$/.exec(name);
     return match?{path:match[1],start:Number(match[2]),end:Number(match[3])}:{path:name};
   });
   const summary=()=>tasks().filter(item=>item.status==='done' && selected().includes(item.id)).map(item=>
     [item.question,item.result,item.evidence.map(sourceLabel).join(' · ')].join('\n')).join('\n\n');
+  const quotedDraft=()=>[props.draft,t('invQuote'),summary()].filter(Boolean).join('\n\n');
   onCleanup(()=>{disposed=true;seq++;});
   async function fetchTasks(action:string,fields:Record<string,unknown>={}){
     const ticket=++seq;
+    const submitted=questions();
     setError('');
     if (action!=='wait') setBusy(true);
     try {
       const rows=await api<Investigation[]>('agent/investigate',{session:props.session,action,...fields});
       if(disposed || ticket!==seq) return;
       setTasks(rows);
-      if (action==='start') setQuestions('');
+      if (action==='start' && questions()===submitted) setQuestions('');
       const active=rows.find(item=>item.status==='running');
       if (active && dialog.open) queueMicrotask(()=>{if(ticket===seq && dialog.open) void fetchTasks('wait',{id:active.id});});
     } catch(e) {if(!disposed && ticket===seq)setError((e as Error).message);}
@@ -39,7 +41,9 @@ export function Investigations(props:Props){
   }
   return <>
     <button type="button" class="agent-trigger" data-testid="investigate" onClick={()=>{
-      if (!paths()||props.paths.length) setPaths(props.paths.join('\n'));
+      const nextPaths=props.paths.join('\n');
+      if (!paths().trim() || paths()===defaultPaths) setPaths(nextPaths);
+      defaultPaths=nextPaths;
       showDialog(dialog);void fetchTasks('list');
     }}><ListChecks size={15}/><strong>{t('invTitle')}</strong></button>
     <dialog ref={dialog} class="feature-dialog agent-dialog" aria-labelledby="inv-title" onClose={()=>{seq++;setBusy(false);}}>
@@ -75,8 +79,8 @@ export function Investigations(props:Props){
         </details>}</For>
       </section>}</For>
       <Show when={summary()}><div class="agent-actions">
-        <button class="button primary compact" disabled={props.busy || props.draft.length+summary().length+100>48000}
-          onClick={()=>{props.use([props.draft,t('invQuote'),summary()].filter(Boolean).join('\n\n'));dialog.close();}}>{t('invCollect')}</button>
+        <button class="button primary compact" disabled={props.busy || quotedDraft().length>promptTextLimit}
+          onClick={()=>{props.use(quotedDraft());dialog.close();}}>{t('invCollect')}</button>
       </div></Show>
     </dialog>
   </>;

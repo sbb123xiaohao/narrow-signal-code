@@ -9,13 +9,12 @@ export function createTaskActions(host: {
   view(): SessionView | undefined;
   conversation: Conversation;
   send(): Promise<void>;
-  taskAdded(session: string, text: string): void;
-  reload(id: string): Promise<void>;
+  loading(): boolean;
 }) {
   const { conversation } = host;
   const sessionId = () => host.view()!.session.id;
   const reload = async (id: string) => {
-    if (host.view()?.session.id === id) await host.reload(id);
+    if (!host.loading() && host.view()?.session.id === id) await conversation.reload(id);
   };
   const focusComposer = () => document.getElementById('prompt')?.focus();
 
@@ -42,7 +41,7 @@ export function createTaskActions(host: {
       if (decision === 'retry' && modal.open && button?.isConnected) modal.close();
       await reload(session);
       const current = host.view();
-      if (current?.session.id !== session) return;
+      if (host.loading() || current?.session.id !== session) return;
       if (decision === 'retry') {
         conversation.useTask(reviewRun.task);
         focusComposer();
@@ -55,7 +54,6 @@ export function createTaskActions(host: {
         !conversation.draft().trim() &&
         !conversation.attachments().length &&
         !conversation.skillIds().length &&
-        !conversation.pluginIds().length &&
         !conversation.taskId()
       ) {
         await run(response.next);
@@ -75,19 +73,42 @@ export function createTaskActions(host: {
     },
     async update(action: string, id: string, target?: HTMLElement) {
       const session = sessionId();
-      const checked = target instanceof HTMLInputElement && target.checked;
-      await api('task', { session, id, action, ...(action === 'toggle' ? { done: checked } : { enabled: checked }) });
-      if (host.view()?.session.id === session && action === 'select' && conversation.taskId()) conversation.useTask(id);
+      const input = target instanceof HTMLInputElement ? target : undefined;
+      const control = target instanceof HTMLButtonElement ? target : input;
+      if (control?.disabled) return;
+      const checked = input?.checked ?? false;
+      if (control) control.disabled = true;
+      try {
+        const previous=target?.closest<HTMLElement>('.todo-entry')?.dataset.revision;
+        await api('task', { session, id, action, expectedRevision:previous===undefined?undefined:Number(previous),
+          ...(action === 'toggle' ? { done: checked } : { enabled: checked }) });
+      } catch (error) {
+        if (input?.isConnected && host.view()?.session.id === session) input.checked = !checked;
+        throw error;
+      } finally {
+        if (control?.isConnected) control.disabled = false;
+      }
+      if (!host.loading() && host.view()?.session.id === session && action === 'select' && conversation.taskId()) conversation.useTask(id);
       await reload(session);
     },
     async save(form: HTMLFormElement, data: FormData) {
       const session = sessionId(),
         edit = form.getAttribute('id') === 'edit-task';
       const text = data.get(edit ? 'text' : 'task');
-      await api('task', { session, action: edit ? 'edit' : 'add', text, ...(edit ? { id: form.dataset.task } : {}) });
-      if (!edit && typeof text === 'string') host.taskAdded(session, text);
-      if (edit && modal.open && form.isConnected) modal.close();
-      await reload(session);
+      const save = form.querySelector<HTMLButtonElement>('button[type=submit], button.primary');
+      if (save) save.disabled = true;
+      try {
+        const result=await api<{revision?:number}>('task', { session, action: edit ? 'edit' : 'add', text,
+          ...(edit ? { id: form.dataset.task,expectedRevision:Number(form.dataset.revision) } : {}) });
+        if (!edit && typeof text === 'string') conversation.taskAdded(session, text);
+        if (edit && modal.open && form.isConnected) {
+          if(new FormData(form).get('text')===text)modal.close();
+          else if(result.revision!==undefined)form.dataset.revision=String(result.revision);
+        }
+        await reload(session);
+      } finally {
+        if (save?.isConnected) save.disabled = false;
+      }
     },
   };
 }

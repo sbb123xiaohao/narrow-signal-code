@@ -23,7 +23,6 @@ import type { Store } from './store.js';
 import type { PluginArguments } from '../shared/plugins.js';
 import { buildIsolationSnapshot } from './isolation.js';
 import { approvalPolicy } from './runtime-components.js';
-import { webSearchAvailable } from './web-search.js';
 
 interface RuleRow {
   id: string;
@@ -152,7 +151,9 @@ export class PermissionStore {
   readonly store: Store;
   readonly core: Core;
 
-  constructor(store: Store, core: Core) {
+  private readonly searchService?: (project?:string) => string | undefined;
+  constructor(store: Store, core: Core, searchService?: (project?:string) => string | undefined) {
+    this.searchService = searchService;
     this.store = store;
     this.core = core;
   }
@@ -474,7 +475,7 @@ export class PermissionStore {
     const tool = auditIdentifier(input.tool);
     const action = `${plugin} / ${tool}`;
     // Audit user decisions using structured identifiers. Arguments, paths, and URL text stay out of the log.
-    const target = input.target === 'web:brave' ? 'web-search' : input.target.startsWith('workspace:') ? 'workspace' :
+    const target = input.target.startsWith('web:') ? 'web-search' : input.target.startsWith('workspace:') ? 'workspace' :
       input.target.startsWith('mcp:') ? 'mcp-server' : input.target.startsWith('files:') ? 'selected-files' :
       /^https?:\/\//i.test(input.target) ? 'openclaw-gateway' : 'local';
     const effectiveScope = input.scope;
@@ -514,9 +515,9 @@ export class PermissionStore {
     const settings = this.store.settings();
     // A fixed message carries its interface text key; `scope` keeps the Chinese fallback.
     const scope = (text: string, scopeKey: string) => ({ scope: text, scopeKey });
-    const search: PermissionCapabilitySummary[] = webSearchAvailable() ? [{
+    const search: PermissionCapabilitySummary[] = this.searchService?.(project?.id) ? [{
       id: 'web-search', core: this.core, status: project ? 'active' : 'disabled',
-      ...scope('将搜索词发送给 Brave Search', 'webSearchQueryOnly'), source: 'user', approvalMode: settings.approval,
+      ...scope('仅发送公开搜索词给所选服务', 'webSearchQueryOnly'), source: 'user', approvalMode: settings.approval,
     }] : [];
     if (this.core === 'work') {
       return [
@@ -539,7 +540,7 @@ export class PermissionStore {
           id: 'plugin-tool',
           core: 'work',
           status: project ? 'active' : 'disabled',
-          ...scope('工作核心插件工具与只读项目检查', 'permWorkPluginScope'),
+          ...scope('工作空间的插件工具和只读项目检查', 'permWorkPluginScope'),
           source: 'user',
           approvalMode: settings.approval,
         },
@@ -581,7 +582,7 @@ export class PermissionStore {
         id: 'plugin-tool',
         core: 'daily',
         status: 'active',
-        ...scope('仅日常核心可用工具', 'permDailyPlugins'),
+        ...scope('仅可使用日常空间的工具', 'permDailyPlugins'),
         source: 'user',
         approvalMode: settings.approval,
       },
@@ -589,14 +590,14 @@ export class PermissionStore {
         id: 'agent-command',
         core: 'daily',
         status: 'disabled',
-        ...scope('日常核心首版关闭', 'permDailyCommandsOff'),
+        ...scope('日常空间无法运行项目命令', 'permDailyCommandsOff'),
         source: 'builtin',
       },
       {
         id: 'local-terminal',
         core: 'daily',
         status: 'disabled',
-        ...scope('日常核心无项目终端入口', 'permDailyNoTerminal'),
+        ...scope('请在工作空间打开项目终端', 'permDailyNoTerminal'),
         source: 'builtin',
       },
       ...search,

@@ -59,10 +59,10 @@ export function bindPdf(view:HTMLElement,pdf:PdfDraft,changed:(text:string)=>voi
   const recognizePage=action('pdf-ocr-page'),recognizeBatch=action('pdf-ocr-batch'),cancel=action('pdf-ocr-cancel');
   const render=localPdf(pdf.file),source=pdf.info.pageTexts;
   let painting:AbortController|undefined,job:AbortController|undefined;
-  let selectionTooLarge=false;
-
   const current=()=>source[select.selectedIndex];
   const textFor=(number:number)=>pdf.recognized.get(number)?.text??source[number-1].text;
+  const selectedText=()=>selectedPdfText(source.map(page=>({number:page.number,text:textFor(page.number)})),pdf.selection);
+  let selectionTooLarge=encoder.encode(selectedText()).length>documentTextLimit;
   const available=()=>source.filter(page=>textFor(page.number).trim());
   const pending=()=>source.filter(page=>!page.text&&!textFor(page.number).trim());
 
@@ -86,8 +86,7 @@ export function bindPdf(view:HTMLElement,pdf:PdfDraft,changed:(text:string)=>voi
   }
 
   function update(){
-    const pages=source.map(page=>({number:page.number,text:textFor(page.number)}));
-    const text=selectedPdfText(pages,pdf.selection);
+    const text=selectedText();
     selectionTooLarge=encoder.encode(text).length>documentTextLimit;
     controls();
     changed(text);

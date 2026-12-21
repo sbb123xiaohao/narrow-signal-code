@@ -63,6 +63,11 @@ jobs:
           }
           New-Item -ItemType Directory $workspace | Out-Null
           Set-Content -Path $sample -Value 'retained data' -NoNewline
+          # An invalid /D= must not install to the default location instead.
+          Invoke-Setup $setup 1603 (Join-Path $sample 'Narrow Signal')
+          $quoted = Start-Process $setup -ArgumentList ('/S "/D=' + $program + '"') -Wait -PassThru
+          if ($quoted.ExitCode -ne 1603) { throw 'A quoted /D= was ignored' }
+          if (Test-Path $registration) { throw 'An invalid installation path was silently replaced' }
           ./tests/windows-installer-ui.ps1 -Setup $setup -InstallDirectory $program
           if (!(Test-Path (Join-Path $program 'Nuvora Code.exe'))) { throw 'No installed executable' }
           if ((Get-ItemPropertyValue $registration InstallLocation) -ne $program) { throw 'Custom location was ignored' }
@@ -84,7 +89,19 @@ jobs:
             if (!$runningApp.HasExited) { $runningApp.Kill(); $runningApp.WaitForExit() }
             $runningApp.Dispose()
           }
-          Invoke-Setup $setup 0
+          # A persistent staging lock must roll back before the next attempt.
+          ./tests/windows-installer-locks.ps1 -Setup $setup -InstallDirectory $program -HoldUntilExit
+          # A temporary lock should clear without closing an unrelated copy.
+          $start.FileName = (Resolve-Path 'release/win-unpacked/Nuvora Code.exe').Path
+          $otherApp = [Diagnostics.Process]::Start($start)
+          try {
+            if ($otherApp.WaitForExit(800)) { throw 'Portable fixture exited early' }
+            ./tests/windows-installer-locks.ps1 -Setup $setup -InstallDirectory $program
+            if ($otherApp.HasExited) { throw 'Setup closed an unrelated process' }
+          } finally {
+            if (!$otherApp.HasExited) { $otherApp.Kill(); $otherApp.WaitForExit() }
+            $otherApp.Dispose()
+          }
           if ((Get-ItemPropertyValue $registration DisplayVersion) -ne $version) { throw 'Upgrade did not register the new version' }
           ./tests/windows-shortcuts.ps1 -InstallDirectory $program
           Invoke-Setup $setup 1638
@@ -95,6 +112,17 @@ jobs:
           if ((Test-Path $registration) -or (Test-Path $program)) { throw 'Uninstall did not remove the program' }
           if ((Test-Path $desktopShortcut) -or (Test-Path $startShortcut)) { throw 'Uninstall did not remove shortcuts' }
           if ((Get-Content $sample -Raw) -ne 'retained data') { throw 'The user data changed' }
+
+          # Selecting a populated parent should offer a separate app folder.
+          $parent = Join-Path $env:LOCALAPPDATA 'Narrow Signal Installer Tests/已有 文件 (1)'
+          New-Item -ItemType Directory -Path $parent | Out-Null
+          $child = Join-Path $parent 'Narrow Signal Code'
+          Set-Content -LiteralPath (Join-Path $parent 'keep.txt') -Value 'keep' -NoNewline
+          ./tests/windows-installer-ui.ps1 -Setup $setup -InstallDirectory $child -SelectParent
+          Invoke-Setup (Join-Path $child 'Uninstall Narrow Signal.exe') 0
+          if ((Test-Path $child) -or (Get-Content -LiteralPath (Join-Path $parent 'keep.txt') -Raw) -ne 'keep') {
+            throw 'Uninstall did not preserve the parent folder'
+          }
 
           # A stale record left by a missing old installation must not block a fresh install.
           New-Item -Path $registration -Force | Out-Null

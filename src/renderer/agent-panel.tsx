@@ -73,7 +73,8 @@ export function AgentPanel(props:Props){
     if(action!=='status') {setSaving(true);setError('');}
     try{
       const state=await api<AgentControl>('agent/control',{session:props.session,run:run()?.id,action,...fields});
-      if (!detached && ticket===seq) props.change(state);
+      if (detached || ticket!==seq) return false;
+      props.change(state);
       return true;
     } catch(e) {if(!detached && ticket===seq)setError((e as Error).message);return false;}
     finally {if(!detached && action!=='status')setSaving(false);}
@@ -84,14 +85,23 @@ export function AgentPanel(props:Props){
     onCleanup(()=>clearInterval(timer));
   });
   async function configure(lock:boolean,budget?:AgentLimit){
+    const lockChanged = lock !== readOnly();
     if(await send('configure',{readOnly:lock,...budget})){
-      if (!props.busy) await props.reload();
-      if (budget) dialog.close();
+      // Saving limits already returned the new controls. Only a lock change
+      // can also invalidate pending approvals and require another snapshot.
+      if (lockChanged && !props.busy && !detached) {
+        try { await props.reload(); }
+        catch(e) { if(!detached) setError((e as Error).message); }
+      }
+      if (budget && !detached) dialog.close();
     }
   }
-  const compose=async(action:string)=>{if(await send(action,{text:text().trim()})) setText('');};
+  async function compose(action:'queue'|'steer'){
+    const submitted=text();
+    if(await send(action,{text:submitted.trim()}) && text()===submitted) setText('');
+  }
   return <>
-    <button type="button" class="agent-trigger" data-testid="agent-panel" onClick={()=>{
+    <button type="button" id="open-agent-controls" class="agent-trigger" data-testid="agent-panel" onClick={()=>{
       setError(''); if(props.state)setLimit(props.state.limit);
       showDialog(dialog);setOpen(true);void send('status');
     }}>

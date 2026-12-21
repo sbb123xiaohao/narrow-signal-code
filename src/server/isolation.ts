@@ -25,7 +25,7 @@ const probeKey = (backend: SandboxBackend, distro?: string) => backend === 'wsl-
 const probeMessages: Record<SandboxReason, string> = {
   sandboxSelectProject: '请先选择工作项目。',
   sandboxProjectRequired: '请选择独立的项目目录。',
-  sandboxDaily: '日常核心未开放受限指令。',
+  sandboxDaily: '请切换到工作空间，再运行项目命令。',
   sandboxUnsupported: '当前平台没有可用的受限指令底座。',
   sandboxCpu: '当前 CPU 架构没有可用的受限指令底座。',
   sandboxProbeFailed: '系统未通过隔离探测。',
@@ -152,7 +152,7 @@ export function buildIsolationSnapshot(input: {
     executors: [
       {
         kind: 'work-checks', label: '内置只读项目检查', labelKey: 'permExecutorChecks', isolated: true,
-        mechanism: input.core === 'work' ? '进程内只读检查' : '仅工作核心提供',
+        mechanism: input.core === 'work' ? '进程内只读检查' : '仅工作空间提供',
         mechanismKey: input.core === 'work' ? 'permChecksWork' : 'permChecksDaily',
         networkScope: '无网络访问', networkKey: 'permChecksNetwork',
       },

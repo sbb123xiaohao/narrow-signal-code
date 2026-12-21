@@ -1,5 +1,6 @@
 import type { UsageReport, UsageTotals } from '../shared/contracts.js';
 import { usageCsv } from '../shared/usage-csv.js';
+import { cacheHitRate } from '../shared/cache-usage.js';
 import { lang, t } from './i18n.js';
 import { E, api, count, daily, dialog, downloadBlob, modal, opts, titlebar } from './ui.js';
 import { getView } from './state.js';
@@ -12,10 +13,11 @@ function table(title: string, label: string, entries: [string, UsageTotals][], m
   const costs = (row: UsageTotals) => row.priced ? money.format(row.cost) : '—';
   const cache=entries.some(([,row])=>row.cache);
   return `<section class="usage-report-section"><h3>${E(t(title))}</h3><div class="usage-table" tabindex="0" role="region" aria-label="${E(t(title))}">
-    <table><thead><tr>${[label,'reportTurns','input','output','reportEstimatedCost',...(cache?['cacheRead','cacheWrite']:[])].map(key=>'<th scope="col">'+E(t(key))+'</th>').join('')}</tr></thead>
+    <table><thead><tr>${[label,'reportTurns','input','output','reportEstimatedCost',...(cache?['cacheRead','cacheWrite','cacheHitRate']:[])].map(key=>'<th scope="col">'+E(t(key))+'</th>').join('')}</tr></thead>
     <tbody>${entries.map(([name, row])=>`<tr><th scope="row">${E(name)}</th><td>${count(row.turns)}</td>
       <td>${row.measured ? count(row.input) : '—'}</td><td>${row.outputMeasured ? count(row.output) : '—'}</td><td>${E(costs(row))}</td>
-      ${cache?`<td>${row.cache?count(row.cache.read):'—'}</td><td>${row.cache?count(row.cache.write):'—'}</td>`:''}</tr>`).join('')}</tbody></table></div></section>`;
+      ${cache?`<td>${row.cache?count(row.cache.read):'—'}</td><td>${row.cache?count(row.cache.write):'—'}</td>
+        <td>${row.cache?.input?E(cacheHitRate(row.cache.read,row.cache.input,lang())):'—'}</td>`:''}</tr>`).join('')}</tbody></table></div></section>`;
 }
 
 function reportView(report: UsageReport) {
@@ -28,10 +30,10 @@ function reportView(report: UsageReport) {
     ['output', totals.outputMeasured ? count(totals.output) : '—'],
     ['reportEstimatedCost', totals.priced ? money.format(totals.cost) : '—'],
   ];
-  if(totals.cache?.input)chips.push(['cacheHitRate',new Intl.NumberFormat(lang(),{style:'percent',maximumFractionDigits:1})
-    .format(totals.cache.read/totals.cache.input)]);
+  if(totals.cache?.input)chips.push(['cacheHitRate',cacheHitRate(totals.cache.read,totals.cache.input,lang())]);
   return `<dl class="budget-totals">${chips.map(([label,value])=>`<div><dt>${E(t(label))}</dt><dd>${E(value)}</dd></div>`).join('')}</dl>
     <p class="hint">${E(t('reportPriceCoverage'))} · ${count(totals.priced)} / ${count(totals.turns)}</p>
+    ${totals.cache?.input?`<p class="hint" data-cache-coverage>${E(t('cacheCoverage'))} · ${count(totals.cache.turns)} / ${count(totals.turns)} · ${count(totals.cache.read)} / ${count(totals.cache.input)} Tokens${totals.cache.read===0?' · '+E(t('cacheNoHit')):''}</p>`:''}
     ${table('reportByDay', 'reportDate', report.days.map(row=>[row.day,row.totals]), money)}
     ${table('reportByModel', 'model', report.models.map(row=>[row.model || t('reportUnknownModel'),row.totals]), money)}`;
 }

@@ -23,9 +23,9 @@ export function readSandboxRunners(root) {
   return runners;
 }
 
-export function writeSandboxRunners(root, runners) {
+export function writeSandboxRunners(root, runners, out = path.join(root, 'dist')) {
   const source = path.join(root, 'windows', 'sandbox-launcher.c');
-  const native = path.join(root, 'dist', 'native');
+  const native = path.join(out, 'native');
   const compiler = process.env.NUVORA_ZIG;
   if (!compiler && !runners.size) return;
   fs.mkdirSync(native, { recursive: true });

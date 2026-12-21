@@ -140,7 +140,7 @@ try {
   await palette.waitFor();
   assert.equal(await palette.locator('input').evaluate(input => input === document.activeElement), true);
   await palette.locator('input').fill('settings');
-  const settingsCommand = palette.getByRole('button', { name: /^Settings Settings/ }).first();
+  const settingsCommand = palette.getByRole('button', { name: /^Open settings/ }).first();
   assert.equal(await settingsCommand.locator('kbd').textContent(), mac ? '⇧⌘E' : 'Ctrl+Shift+E');
   await page.keyboard.press('Escape');
   await palette.waitFor({ state: 'hidden' });

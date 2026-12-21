@@ -2,7 +2,7 @@ import { Problem } from './contracts.js';
 
 export const componentNames = [
   'brand', 'titlebar', 'sidebar', 'sessions', 'conversation-header', 'messages',
-  'empty-conversation', 'composer', 'reasoning', 'todos', 'inspector', 'settings',
+  'empty-conversation', 'composer', 'reasoning', 'generation', 'todos', 'inspector', 'settings',
 ] as const;
 
 export type ComponentName = typeof componentNames[number];
@@ -24,6 +24,7 @@ export interface ReasoningControl {
 export interface ComponentCustomization {
   style?: ComponentStyle;
   reasoning?: ReasoningControl;
+  phrases?: string[];
   widget?: { html: string; css?: string; height?: number };
 }
 export type ComponentMap = Partial<Record<ComponentName, ComponentCustomization>>;
@@ -39,12 +40,19 @@ function fields(value: unknown, allowed: readonly string[]) {
 }
 
 export function supportsWidget(name: ComponentName) {
-  return name !== 'settings' && name !== 'reasoning';
+  return name !== 'settings' && name !== 'reasoning' && name !== 'generation';
 }
 
 export function readComponents(value: unknown): ComponentMap {
   for (const [name, raw] of Object.entries(fields(value, componentNames))) {
-    const config = fields(raw, name === 'reasoning' ? ['style', 'reasoning'] : ['style', 'widget']);
+    const config = fields(raw, name === 'reasoning' ? ['style', 'reasoning'] :
+      name === 'generation' ? ['style', 'phrases'] : ['style', 'widget']);
+    if (config.phrases !== undefined) {
+      const phrases = config.phrases;
+      if (!Array.isArray(phrases) || phrases.length < 1 || phrases.length > 16 ||
+          phrases.some(phrase => typeof phrase !== 'string' || !phrase.trim() || phrase.length > 48 ||
+            /[\x00-\x1f\x7f-\x9f\u2028-\u202e\u2066-\u2069]/.test(phrase))) invalid();
+    }
     if (config.reasoning !== undefined) {
       const {control, label} = fields(config.reasoning, ['control', 'label']);
       if ((control !== undefined && !reasoningControls.some(option => option === control)) ||

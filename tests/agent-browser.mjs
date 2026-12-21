@@ -78,8 +78,10 @@ try{
   await page.getByTestId('agent-panel').click();
   await page.locator('.agent-limits input').first().fill('6');
   await shot('agent-budget');
+  const originalInput=await page.locator('#prompt').elementHandle();
   await page.locator('.agent-dialog[open] .agent-actions .primary').last().click();
-  await page.locator('#prompt').waitFor();
+  await page.locator('.agent-dialog[open]').waitFor({state:'detached'});
+  assert.ok(await originalInput.evaluate(node=>node===document.getElementById('prompt')),'saving task limits keeps the composer mounted');
   assert.equal((await api('agent/control',{session:sessions[0].id,action:'status'})).limit.steps,6);
   const draft=page.locator('#prompt');
   await draft.fill('Inspect a value');

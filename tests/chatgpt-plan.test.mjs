@@ -345,3 +345,114 @@ test('ChatGPT recognizes complete Responses JSON and rejects invalid or incomple
   }
   assert.equal(calls,cases.length);
 });
+
+test('ChatGPT plan search uses the signed-in model and public query, verifies citations, and stops on sign-out',async t=>{
+  const root=await workspace(), fake=openAiFixture(), opened=[], requests=[];
+  let searchCount=0, answers=0, next='ok';
+  const stream=(...events)=>new Response(events.map(event=>'data: '+JSON.stringify(event)+'\n\n').join(''),
+    {headers:{'Content-Type':'text/event-stream'}});
+  const query='Public library documentation';
+  const search={plugin:'nuvora-web-search',tool:'search',args:{query}};
+  t.mock.method(globalThis,'fetch',async (uri,init)=>{
+    if (String(uri)!==openAiApi+'/responses') return fake.request(uri,init);
+    const body=JSON.parse(init.body);
+    assert.equal(init.redirect,'error');
+    assert.equal(new Headers(init.headers).get('Authorization'),'Bearer fixture-access');
+    assert.equal(body.model,'model-fixture');
+    assert.equal(body.store,false);
+    assert.equal(body.stream,true);
+    if (body.tools?.some(tool=>tool.type==='web_search')) {
+      searchCount++;
+      assert.deepEqual(body.tools,[{type:'web_search'}]);
+      assert.equal(body.input.length,2);
+      assert.deepEqual(body.input[1],{role:'user',content:query});
+      assert.doesNotMatch(init.body,/fixture-access|private transcript|private attachment/);
+      if (next==='blocked') return Response.json({error:{code:'subscription_sharing_unsupported_capability',param:'tools'}},{status:400});
+      if (next==='interrupted') return stream({type:'response.output_text.delta',delta:'Only a fragment'});
+      const input=next==='unknown-total'?{}:{input_tokens:100};
+      const details=next==='ok'?{input_tokens_details:{cached_tokens:80,cache_write_tokens:5}}:{};
+      return stream({type:'response.in_progress',response:{usage:{...input,...details}}},
+        {type:'response.completed',response:{status:'completed',usage:{output_tokens:50},output:[
+        {type:'web_search_call',status:'completed'},
+        {type:'message',content:[{type:'output_text',text:'The docs explain this.',annotations:[
+          {type:'url_citation',url:'https://example.org/guide',title:'Guide'},
+          {type:'url_citation',url:'https://example.org/guide',title:'Duplicate'},
+          {type:'url_citation',url:'javascript:alert(1)',title:'Bad'},
+          {type:'url_citation',url:'https://user:password@localhost/',title:'Credentials'},
+        ]}]},
+      ]}});
+    }
+    requests.push(body);
+    const fence = '```';
+    const text = answers++===1 ? 'Answer using the recorded source.' :
+      'Searching.\n\n' + fence + 'nuvora\n' + JSON.stringify({plugins:[search]}) + '\n' + fence;
+    return stream({type:'response.output_text.delta',delta:text},{type:'response.completed',response:{status:'completed',
+      usage:{input_tokens:20,output_tokens:10,input_tokens_details:{cached_tokens:12,cache_write_tokens:2}}}});
+  });
+  const service=await startServer({dir:root,openExternal:async url=>{opened.push(url);}});
+  t.after(async()=>{await service.close();await fs.rm(root,{force:true,recursive:true});});
+  const api=async(route,body,status=200)=>{
+    const response=await nativeFetch(service.address+'/api/'+route,{method:body?'POST':'GET',
+      headers:{'X-Nuvora-Client':'workspace','X-Nuvora-Core':'daily','Content-Type':'application/json'},
+      body:body?JSON.stringify(body):undefined});
+    const text=await response.text();
+    assert.equal(response.status,status,text);
+    return route==='prompt' ? text.trim().split('\n').map(JSON.parse) : JSON.parse(text);
+  };
+  assert.equal((await api('web-search')).active,undefined);
+  await api('chatgpt-plan',{action:'login'});
+  assert.equal((await fake.callback(opened.shift())).status,200);
+  const account=(await api('chatgpt-plan')).accounts[0].id;
+  const provider={id:'plan',kind:'chatgpt',name:'ChatGPT',base:openAiApi,model:'model-fixture',planAccount:account,
+    env:'',context:65536,inputRate:0,outputRate:0};
+  await api('settings',{provider,active:provider.id,approval:'auto'});
+  assert.equal((await api('web-search')).active,'chatgpt');
+  const session=(await api('bootstrap')).sessions[0].id;
+  const send=()=>api('prompt',{id:randomUUID(),session,mode:'chat',text:'Find the documentation. private transcript',
+    locale:'en',attachments:[{type:'text',name:'local.txt',data:'private attachment'}],files:[],skillIds:[]});
+  const view=()=>api('session?id='+session);
+  const first=await send();
+  assert.equal(first.at(-1).event,'done',JSON.stringify(first));
+  assert.equal(searchCount,1);
+  assert.equal(requests.length,2);
+  assert.match(JSON.stringify(requests[1]),/example.org\/guide/);
+  const initial=await view();
+  assert.deepEqual(initial.messages.filter(item=>item.role==='assistant').map(item=>[item.input,item.output]),[[120,60],[20,10]]);
+  assert.deepEqual(initial.messages.filter(item=>item.role==='assistant').map(item=>item.cache),
+    [{read:92,write:7},{read:12,write:2}]);
+  const call=initial.pluginCalls[0];
+  assert.equal(call.status,'done',JSON.stringify(call));
+  assert.equal(call.target,'web:chatgpt');
+  assert.equal(call.runtime,undefined);
+  assert.deepEqual(JSON.parse(call.output).results,[{url:'https://example.org/guide',title:'Guide',snippet:''}]);
+  assert.equal(initial.messages.at(-1).text,'Answer using the recorded source.');
+  await api('web-search/open',{session,id:call.id,index:1},404);
+  await api('web-search/open',{session,id:call.id,index:0,url:'https://ignored.invalid'});
+  assert.deepEqual(opened,['https://example.org/guide']);
+  await api('settings',{approval:'manual'});
+  const approve=async()=>{
+    const id=(await view()).pluginCalls.at(-1).id;
+    return api('plugin/call',{session,id,action:'once'});
+  };
+  for (const [mode,total] of [['unknown-cache',120],['unknown-total',null]]) {
+    next=mode;
+    await send();
+    assert.equal((await approve()).status,'done');
+    const row=(await view()).messages.at(-1);
+    assert.equal(row.input,total);
+    assert.equal(row.output,60);
+    assert.equal(row.cache,undefined);
+  }
+  assert.deepEqual((await api('bootstrap')).usage.cache,{read:104,write:9,input:140,turns:2});
+  for (const [mode,code] of [['blocked','chatgpt_capability'],['interrupted','chatgpt_incomplete']]) {
+    next=mode;
+    await send();
+    assert.equal((await approve()).error,code);
+  }
+  await send();
+  assert.equal(searchCount,5);
+  await api('chatgpt-plan',{action:'signout',account});
+  assert.equal((await api('web-search')).active,undefined);
+  assert.equal((await approve()).error,'web_search_changed');
+  assert.equal(searchCount,5);
+});

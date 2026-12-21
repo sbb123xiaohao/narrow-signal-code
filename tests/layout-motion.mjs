@@ -171,7 +171,7 @@ try {
   assert.equal(await modal.locator('.prefs-nav-group:visible').count(),0);
   await search.press('Escape');
   assert.equal(await search.inputValue(),'');
-  assert.equal(await modal.locator('.preftab:visible').count(),10);
+  assert.equal(await modal.locator('.preftab:visible').count(),11);
   await search.fill('BACKGROUND IMAGE');
   assert.equal(await modal.locator('.preftab:visible').getAttribute('data-v'),'general');
   await search.press('Enter');
@@ -188,7 +188,7 @@ try {
   assert.match(await modal.locator('.general-connections').evaluate(el=>getComputedStyle(el,'::details-content').transitionDuration),/[1-9]/);
   await search.fill('agent loop');
   await search.press('Enter');
-  await modal.locator('#runtime-components-form select[name=agentLoop]:focus').waitFor();
+  await modal.locator('#runtime-components-form [data-runtime-kind=agentLoop]:focus').waitFor();
   await search.fill('theme');
   await search.press('Enter');
   assert.equal(await modal.locator('[name=theme]:checked:focus').count(),1);
@@ -202,6 +202,7 @@ try {
   checks.push('settings search finds controls, opens collapsed options, handles empty results and retains same-page drafts');
   const windowsPage=await browser.newPage({viewport:{width:780,height:700}});
   await knownPreferences(windowsPage);
+  await windowsPage.addInitScript(()=>localStorage.setItem('nuvora.locale','zh-CN'));
   windowsPage.setDefaultTimeout(10000);
   const connections={platform:'windows',wslDistro:'Ubuntu',wslDistros:[],cloudConnections:[],activeCloudId:''};
   await windowsPage.route('**/api/workspace*',async route=>{
@@ -222,19 +223,36 @@ try {
   if (await windowsPage.locator('.mobile-menu').isVisible()) await windowsPage.locator('.mobile-menu').click();
   await openPreferences(windowsPage);
   const settingsSearch=windowsPage.locator('#preferences-search');
-  const setup=windowsPage.locator('.search-setup');
-  assert.equal(await setup.locator('.hint').isVisible(),false);
-  await setup.locator('summary').focus();
-  await windowsPage.keyboard.press('Space');
-  await setup.locator('.hint').waitFor();
-  assert.match(await setup.locator('.hint').textContent(),/BRAVE_SEARCH_API_KEY/);
-  assert.match(await setup.locator('.setup-status svg').evaluate(el=>getComputedStyle(el).transitionDuration),/[1-9]/);
-  await windowsPage.keyboard.press('Space');
-  await setup.locator('.hint').waitFor({state:'hidden'});
-  await settingsSearch.fill(await setup.locator('summary > span').first().innerText());
+  await settingsSearch.fill('Brave Search');
   await settingsSearch.press('Enter');
-  await setup.locator('summary:focus').waitFor();
-  assert.ok(await setup.locator('.hint').isVisible());
+  const setup=windowsPage.locator('#search-service-form');
+  await setup.locator('[value=brave]:focus').waitFor();
+  await windowsPage.keyboard.press('Space');
+  await setup.locator('[name=key]').waitFor();
+  assert.doesNotMatch(await setup.innerText(),/BRAVE_SEARCH_API_KEY|environment variable/i);
+  await setup.locator('[name=key]').fill('browser-test-key');
+  await setup.locator('button.primary').click();
+  await setup.locator('.search-connection').filter({hasText:'Brave Search'}).waitFor();
+  assert.equal(await setup.locator('[name=key]').inputValue(),'');
+  assert.equal((await setup.innerHTML()).includes('browser-test-key'),false);
+  await setup.locator('[value=exa]').check();
+  await setup.locator('button[value=forget]').click();
+  await setup.locator('button[value=forget]').waitFor({state:'detached'});
+  assert.equal(await setup.locator('[value=auto]').isChecked(),true,'forget never saves an unconfirmed service');
+  await setup.locator('[value=exa]').check();
+  await setup.locator('button.primary').click();
+  await setup.locator('.search-connection').filter({hasText:'Exa'}).waitFor();
+  await setup.locator('[value=auto]').check();
+  await setup.locator('button.primary').click();
+  await setup.locator('.search-connection').filter({hasText:'请选择可用的搜索服务'}).waitFor();
+  assert.equal(await setup.locator('h3').innerText(),'联网搜索');
+  assert.doesNotMatch(await setup.innerText(),/ChatGPT|模型/i);
+  await settingsSearch.fill('当前套餐');
+  await settingsSearch.press('Enter');
+  await setup.locator('[value=auto]:focus').waitFor();
+  await setup.getByRole('button',{name:'管理套餐授权'}).click();
+  await windowsPage.locator('[data-chatgpt-plan]').waitFor();
+  await windowsPage.locator('.preftab[data-v=general]').click();
   await settingsSearch.fill('wsl');
   assert.equal(probes,0,'opening or filtering settings must not probe WSL');
   await settingsSearch.press('Enter');
@@ -250,6 +268,40 @@ try {
   assert.equal(await windowsPage.locator('.prefpage').evaluate(el=>el.scrollWidth<=el.clientWidth+1),true);
   await windowsPage.close();
   checks.push('Windows fixture loads distributions on demand and preserves pending changes on collapse');
+
+  const sourcesPage=await browser.newPage({viewport:{width:390,height:720}});
+  await knownPreferences(sourcesPage);
+  sourcesPage.on('pageerror',error=>errors.push(error.message));
+  await sourcesPage.route('**/api/workspace*',async route=>{
+    const response=await route.fetch();
+    const snapshot=await response.json();
+    const message={id:'search',role:'assistant',text:'Searching',created:Date.now(),parts:[],input:null,output:null,cost:null};
+    snapshot.view.messages=[message,{...message,id:'answer',text:'Found the documentation.'}];
+    snapshot.view.pluginCalls=[{id:'example',message:message.id,plugin:'nuvora-web-search',tool:'search',
+      mode:'chat',args:{query:'A very long query '.repeat(10)},files:[],target:'web:exa',status:'done',error:null,
+      output:JSON.stringify({results:[
+        {title:'Unsafe',url:'file:///secret'},
+        {title:'Documentation',url:'https://example.com/docs',snippet:'## Public **guide**'},
+      ]})}];
+    await route.fulfill({response,json:snapshot});
+  });
+  await sourcesPage.goto(service.address+'/daily');
+  const sources=sourcesPage.locator('#message-search .web-evidence');
+  const summary=sources.locator('summary');
+  await summary.waitFor();
+  assert.match(await summary.innerText(),/Exa [\s\S]*1/);
+  assert.equal(await sources.locator('a').isVisible(),false);
+  await summary.press('Enter');
+  const result=sources.locator('a');
+  assert.equal(await result.count(),1);
+  assert.equal(await result.getAttribute('href'),'https://example.com/docs');
+  assert.equal(await result.getAttribute('rel'),'noopener noreferrer');
+  assert.equal(await sources.locator('li p').innerText(),'Public guide');
+  assert.equal(await sources.locator('[data-act=plugin-continue]').count(),0);
+  assert.equal(await sourcesPage.locator('.tool-result').count(),0);
+  assert.ok(await sources.evaluate(el=>el.scrollWidth<=el.clientWidth+1));
+  await sourcesPage.close();
+  checks.push('web sources stay with the correct reply, open by keyboard and keep unsafe links out');
   await page.setViewportSize({width:1440,height:900});await open();await tab('models');
   await modal.locator('#model-service').selectOption('local:ollama');
   const beforeError=await geometry();

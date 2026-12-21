@@ -1,4 +1,4 @@
-import type { PluginManifest } from './plugins.js';
+import { providesAppearance, type PluginManifest } from './plugins.js';
 
 // Capability labels describe the manifest without granting or selecting anything.
 export function pluginLabels(plugin: PluginManifest, translate: (key: string) => string) {
@@ -9,7 +9,7 @@ export function pluginLabels(plugin: PluginManifest, translate: (key: string) =>
   if (plugin.pages) keys.push('pluginPages');
   if (plugin.titlebar) keys.push('pluginTitlebar');
   if (plugin.customization?.components && Object.keys(plugin.customization.components).length) keys.push('pluginWidgets');
-  if (plugin.theme || (plugin.customization && Object.keys(plugin.customization)
-    .some(key => !['api','permission','components'].includes(key)))) keys.push('appearance');
+  if (plugin.customization?.pet || plugin.customization?.images?.pet) keys.push('desktopPet');
+  if (providesAppearance(plugin)) keys.push('appearance');
   return keys.map(translate).join(' · ');
 }

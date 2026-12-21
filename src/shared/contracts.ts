@@ -4,6 +4,7 @@ import type { ApprovalMode, IsolationBackendStatus, SandboxMode } from './permis
 import type { DesktopShortcutProfile } from './shortcuts.js';
 
 export type Mode = 'chat' | 'plan' | 'build';
+export const promptTextLimit = 48_000;
 export type Core = 'daily' | 'work';
 export interface LoginStartupStatus {
   supported: boolean;
@@ -14,6 +15,7 @@ export type Kind = 'compatible' | 'anthropic' | 'opencode' | 'chatgpt';
 export const reasoningEfforts = ['default', 'none', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max'] as const;
 export type ReasoningEffort = typeof reasoningEfforts[number];
 export type ReasoningLevel = Exclude<ReasoningEffort, 'default'>;
+export const providerLimit = 64;
 export interface Provider {
   id: string; name: string; kind: Kind; base: string; model: string;
   env: string; context: number; inputRate: number; outputRate: number;
@@ -107,8 +109,9 @@ export interface Session {
 }
 export interface HistoryMatch {
   session: string; title: string; main: number; message: string | null; snippet: string; time: number;
-  attachment?: string;
+  attachment?: string; part?: number;
 }
+export interface HistoryPage { matches: HistoryMatch[]; next?: string }
 export interface FileEntry { path: string; bytes: number }
 export interface DocumentPart { name: string; type: 'text' | 'image'; data: string; mime?: string }
 export interface ChatMessage {
@@ -123,8 +126,10 @@ export interface TaskRun {
   id: string; task: string | null; text: string; status: 'review' | 'accepted' | 'superseded';
   blocked: number; pending: number;
 }
+export interface ReviewIssue {path:string;code:string;line:number;column:number;message?:string}
 export interface Edit {
   id: string; session: string; path: string; before: string | null; after: string | null;
+  reviewIssue?:ReviewIssue;
   status: 'pending' | 'applied' | 'rejected' | 'undone'; message?: string | null;
   before_mode?: number | null; after_mode?: number | null;
   tool_call?: string | null;
@@ -177,8 +182,9 @@ export interface SessionView {
   jobs?:{id:string;status:string;error:string|null;started:number;finished:number|null}[];
   agent?: {
     message:string; step:number; changed:boolean;
+    reviewIssue?:ReviewIssue;
     checks:{id:string; command:string; status:'passed'|'failed'|'unverified'|'partial'|'timeout'|'cancelled'; outdated:boolean; incomplete?:boolean}[];
-    resume?:{mode:Mode; ready:boolean; lastApproval?:string; taskId?:string; restrictedCommands:boolean;
+    resume?:{mode:Mode; ready:boolean; lastApproval?:string; taskId?:string; restrictedCommands:boolean; editFromReads?:boolean;
       files:string[]; pluginIds:string[]; webSearch:boolean; workChecks:boolean};
   };
 }
@@ -188,7 +194,8 @@ export interface Overview {
   runtimePlugins?: import('./runtime-components.js').RuntimeBindings;
   componentPlugins?: Partial<Record<import('./component-customization.js').ComponentName, string>>;
 }
-export type UIProvider = Provider & { hasKey?: boolean; rememberedKey?: boolean; planLabel?: string };
+// A display-only grouping within the current core, never used for authorization.
+export type UIProvider = Provider & { modelSourceId?: string; hasKey?: boolean; rememberedKey?: boolean; planLabel?: string };
 export interface WorkspaceBoot {
   core: Core;
   project: Project | null;
@@ -201,11 +208,14 @@ export interface WorkspaceBoot {
   nativePicker: boolean;
   nativeTerminal?: boolean;
   webSearchAvailable?: boolean;
+  webSearch?: import('./web-search.js').SearchSettings;
   connections?: ConnectionsSnapshot;
   restrictedCommands?: IsolationBackendStatus;
   desktopShortcuts?: DesktopShortcutProfile;
+  pets?: import('./desktop-pet.js').PetCatalog;
   modelKeyStorage: boolean;
   syncRevision: number;
+  historyRevision?: number;
   pluginRevision?: string;
   editRecovery?: string[];
 }
@@ -216,8 +226,10 @@ export interface WorkspaceSnapshot {
 }
 export interface ScheduledMessage {
   id: string;
+  revision: string;
   session: string;
   sessionTitle: string;
+  sessionMain: number;
   text: string;
   due: number;
   repeat: Repeat;
@@ -240,6 +252,25 @@ export const uid = () => crypto.randomUUID();
 export function str(value: unknown, max: number, field = 'invalid_input'): string {
   if (typeof value !== 'string' || value.length > max) throw new Problem(400, field);
   return value;
+}
+// SQLite text round-trips through UTF-8. Embedded NULs can hide the suffix
+// when read back, and a lone surrogate would be replaced before storage.
+export function isPlainText(value: string) {
+  return !/[\0\uD800-\uDFFF]/u.test(value);
+}
+export function storedText(value: unknown, max: number, field = 'invalid_input') {
+  const text = str(value, max, field);
+  if (!isPlainText(text)) throw new Problem(400, field);
+  return text;
+}
+export function requiredText(value: unknown, max: number, field = 'invalid_input') {
+  const text = storedText(value, max, field).trim();
+  if (!text) throw new Problem(400, field);
+  return text;
+}
+export function clipText(value: string, limit: number) {
+  if (value.length <= limit) return value;
+  return value.slice(0, /[\uDC00-\uDFFF]/.test(value.charAt(limit)) ? limit - 1 : limit);
 }
 export function nonempty(value: unknown, max: number, field = 'invalid_input'): string {
   const text = str(value, max, field).trim();

@@ -1,4 +1,5 @@
 import path from 'node:path';
+import { lstatSync } from 'node:fs';
 import { setImmediate } from 'node:timers/promises';
 import { Problem, type Mode } from '../shared/contracts.js';
 import { lineDiff } from '../shared/line-diff.js';
@@ -8,13 +9,14 @@ import { digest, FILE_LIMIT, INSPECTION_LIMIT, isWorkspacePath, workspaceRoot } 
 import { readProjectFile } from './sandbox-files.js';
 import { misses, workspaceEntries, workspaceSize } from './workspace-index.js';
 import { navigate, positionSymbol } from './language-navigation.js';
+import { numberedLines, sourceRange } from './text-range.js';
 
 function param(description: string, required = false, type: PluginParameter['type'] = 'string'): PluginParameter {
   return { type, required, description };
 }
 const file = param('Exact project-relative file path, using /.', true);
 const pattern = param('Optional case-sensitive project glob, e.g. src/**/*.ts. Supports *, ? and **.');
-const cursor = param('Pass next from a previous page of the same query.');
+const cursor = param('Omit initially. Use only next (digits:digits) from the same query.');
 const operations: Record<WorkspaceOperation, [string, Record<string, PluginParameter>]> = {
   'list-directory': ['List immediate files and folders in the project.', {
     directory: param('Relative directory. Omit for the project root.'), cursor,
@@ -62,17 +64,67 @@ const signatures = projectTools.tools.map(tool => {
     .map(([key, spec]) => key + (spec.required ? '' : '?'));
   return tool.id + '(' + params.join(',') + ')';
 });
-export const explorationInstructions =
+const explorationGuide =
   'Read-only project tools (optional ?, next → cursor): ' + signatures.join(' ') +
-  '. Use relative paths, globs, 1-based lines, literal text, lexical symbols. navigate-code: definition/references/implementation/hover, 1-based UTF-16. Request via final fenced nuvora JSON ' +
-  JSON.stringify({plugins:[{plugin:projectTools.id,tool:'read-lines',args:{path:'file'}}]}) +
-  '. Wait for approved results. Avoid repeated calls. Cite paths and lines.';
+  '. Relative paths, globs, 1-based lines. navigate-code: definition/references/implementation/hover, 1-based UTF-16.' +
+  ' Text fallback: final fenced nuvora JSON with a plugins array (plugin "'+projectTools.id+'", tool, args). Wait for results. Avoid repeated calls.';
+
+export function explorationInstructions(mode: 'plan' | 'build') {
+  const answer=mode==='plan'
+    ? 'In a direct answer, honor the requested format. If the user asks for just a value, return that value alone without citations or a list.'
+    : 'Cite paths and lines.';
+  return explorationGuide+' '+answer;
+}
 
 const validPath = (value: unknown) => typeof value === 'string' && isWorkspacePath(value);
 const validLine = (value: unknown) => typeof value === 'number' && Number.isSafeInteger(value) && value > 0;
 const validPattern = (value: unknown) => typeof value === 'string' && value.length > 0 && value.length <= 200 &&
   !/[\\:\x00-\x1f!{}[\]()]/.test(value) && value.split('/').every(part => part && part !== '.' && part !== '..') &&
   (value.match(/\*/g)?.length ?? 0) <= 8;
+
+export interface ReadLabels {root:string;paths:ReadonlySet<string>}
+
+// Normalize common wire spellings for host reads only. The exact arguments
+// shown for approval are revalidated, stored and passed to the executor.
+// Never drop a file, range or glob in order to make a request valid.
+export function workspaceInputs(op: WorkspaceOperation, value:unknown, labels?:ReadLabels):unknown {
+  if (!value || Array.isArray(value) || typeof value!=='object') return value;
+  const args:Record<string,unknown>={...value};
+  for (const [key,parameter] of Object.entries(operations[op][1])) {
+    const v=args[key];
+    if (key==='cursor' && (v===null || v==='' || v===0 || v==='0')) delete args[key];
+    else if (typeof v==='string') {
+      if (parameter.type==='integer' && /^[1-9]\d{0,15}$/.test(v)) args[key]=Number(v);
+      else if (parameter.type==='boolean' && (v==='true' || v==='false')) args[key]=v==='true';
+      else if (key==='directory' && (v==='.' || v==='./')) delete args[key];
+      else if (['directory','path','other','pattern'].includes(key) && v.startsWith('./')) args[key]=v.slice(2);
+    }
+  }
+  // The model can echo workspace/<path> from an attachment in any exact
+  // file field. Resolve all labels together before computing the permission
+  // target. Never reinterpret a glob, a directory or a continuation cursor.
+  if (labels && args.cursor===undefined) {
+    const pairs:[string,string][]=[];
+    for (const key of ['path','other','pattern']) {
+      const label=args[key];
+      if (!Object.hasOwn(operations[op][1],key) || typeof label!=='string' || !label.startsWith('workspace/')) continue;
+      const relative=label.slice('workspace/'.length);
+      if (!validPath(label) || !labels.paths.has(relative) ||
+          (key==='pattern' && (!validPattern(label)||/[*?]/.test(label)))) return args;
+      pairs.push([key,relative]);
+    }
+    if (pairs.length) {
+      try {
+        // Even a dangling symlink or an unreadable workspace entry can
+        // collide with a displayed label. In doubt keep the literal paths.
+        if (!lstatSync(path.join(workspaceRoot(labels.root),'workspace'),{throwIfNoEntry:false})) {
+          for (const [key,relative] of pairs) args[key]=relative;
+        }
+      } catch { /* Keep the original arguments. */ }
+    }
+  }
+  return args;
+}
 
 export function workspaceTarget(op: WorkspaceOperation, args: PluginArguments) {
   const { path, other, directory, pattern, query, name, cursor, start, end } = args;
@@ -181,10 +233,19 @@ export async function runWorkspaceTool(root: string, op: WorkspaceOperation, arg
     const base = op === 'compare-files' ? 0 : first;
     for (let i = first-base; i < rows.length; i++) {
       const row = rows[i];
-      // Retain every part of long lines instead of silently clipping them.
-      const chars = Array.from(row.text);
-      for (let pos = i+base === first ? offset : 0; pos === 0 || pos < chars.length; pos += 1024) {
-        if (!add({ ...row, column: pos + 1, text: chars.slice(pos, pos + 1024).join('') })) return page((i+base) + ':' + pos);
+      // Existing cursors count code points. Report UTF-16 columns to match
+      // navigate-code, without allocating an array for a multi-MiB line.
+      const skip = i+base === first ? offset : 0;
+      let unit = 0;
+      const advance = (count:number) => {
+        for (let n = 0; n < count && unit < row.text.length; n++)
+          unit += row.text.codePointAt(unit)! > 0xffff ? 2 : 1;
+      };
+      advance(skip);
+      for (let pos = skip; pos === 0 || unit < row.text.length; pos += 1024) {
+        const start = unit;
+        advance(1024);
+        if (!add({...row, column:start+1, text:row.text.slice(start,unit)})) return page((i+base) + ':' + pos);
       }
     }
     return page();
@@ -229,20 +290,12 @@ export async function runWorkspaceTool(root: string, op: WorkspaceOperation, arg
     for (const [number,line] of numberedLines(source.text)) {
       const j = number - 1;
       if (i === first && j < offset) continue;
-      const at = word ? line.search(word) : (args.caseSensitive === false ? line.toLowerCase() : line).indexOf(needle);
+      const searchable = args.caseSensitive === false ? line.toLowerCase() : line;
+      const at = word ? line.search(word) : searchable.indexOf(needle);
       if (at < 0) continue;
-      const from = Math.max(0, at - 80);
-      if (!add({ path: file.path, line: j + 1, text: line.slice(from, at + needle.length + 100) })) return page(i + ':' + j);
+      const {start,end} = sourceRange(line, searchable, Math.max(0, at - 80), at + needle.length + 100);
+      if (!add({ path: file.path, line: j + 1, text: line.slice(start, end) })) return page(i + ':' + j);
     }
   }
   return page();
-}
-
-function* numberedLines(text: string): Generator<[number, string]> {
-  let start = 0, number = 1;
-  for (const newline of text.matchAll(/\r\n?|\n/g)) {
-    yield [number++, text.slice(start, newline.index)];
-    start = newline.index + newline[0].length;
-  }
-  if (start < text.length) yield [number, text.slice(start)];
 }

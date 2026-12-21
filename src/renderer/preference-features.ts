@@ -2,7 +2,7 @@ import { saveRuntimeSettings } from '../web/runtime-settings.js';
 import type { ConnectionsSnapshot } from '../shared/contracts.js';
 import { workspace } from '../web/state.js';
 import { lang, setLang, t } from '../web/i18n.js';
-import { api, core, daily, guardDialogLoad, modal, projectId, toast } from '../web/ui.js';
+import { api, core, daily, guardDialogLoad, modal, toast } from '../web/ui.js';
 import { getView } from '../web/state.js';
 import { generateSkill, saveSkill, skillEditor } from '../web/skills.js';
 import {
@@ -13,12 +13,13 @@ import {
   paintSettings,
   pickFile,
   providerForm,
+  searchPlanSetup,
   refreshWslSettings,
   settings,
   startTotp,
 } from '../web/modals.js';
 import { isAccountForm, sendAccountCode, submitSecurityForm } from '../web/account-security.js';
-import { mediaSlots, petSourceKey, saveAsset, saveBg, setPref } from '../web/appearance.js';
+import { mediaSlots, saveAsset, saveBg, setPref } from '../web/appearance.js';
 import { showIntro } from '../web/intro.js';
 import { setBackgroundScheduler, setDesktopPetVisible, setStartup } from '../web/personalization.js';
 import { updateRelease } from '../web/updates.js';
@@ -31,7 +32,7 @@ export function createPreferenceFeatures({
   appearanceChanged,
 }: {
   conversation: Conversation;
-  reload(id?: string, reset?: boolean, project?: string): Promise<void>;
+  reload(id?: string, project?: string): Promise<void>;
   refreshHistory(): Promise<void>;
   appearanceChanged(): void;
 }) {
@@ -44,6 +45,7 @@ export function createPreferenceFeatures({
       await settings(act === 'settings' ? 'general' : act === 'pref-tab' ? val : act, false, el?.dataset.searchTarget);
       return;
     }
+    if (act === 'search-plan') { await searchPlanSetup(); return; }
     if (act === 'intro-preview') {
       await showIntro(true);
       return;
@@ -54,8 +56,8 @@ export function createPreferenceFeatures({
       return;
     }
     if (act === 'personal-pet-source' && el instanceof HTMLSelectElement) {
-      setPref(petSourceKey(core, projectId), val);
-      await load(getView()?.session.id);
+      setPref('petSource', val);
+      await load(workspace().view()?.session.id);
       if (el.isConnected && modal.open) {
         paintSettings();
         document.getElementById('pet-source')?.focus();
@@ -77,7 +79,7 @@ export function createPreferenceFeatures({
     if (
       act === 'personal-toggle' &&
       el instanceof HTMLInputElement &&
-      ['intro', 'introFullscreen', 'greeting', 'pet', 'petFollow'].includes(val)
+      ['intro', 'introFullscreen', 'greeting', 'replyPhrases', 'pet', 'petFollow'].includes(val)
     ) {
       setPref(val, el.checked ? 'on' : 'off');
       if (val === 'pet' || val === 'petFollow') appearanceChanged();
@@ -173,8 +175,8 @@ export function createPreferenceFeatures({
       });
       if (!opened || !current()) return;
       modal.close();
-      if ('session' in opened) await load(opened.session, true, opened.project);
-      else await load(opened.id, true);
+      if ('session' in opened) await load(opened.session, opened.project);
+      else await load(opened.id);
       return;
     }
     if (act === 'live-remove') {
@@ -294,6 +296,26 @@ export function createPreferenceFeatures({
       }
       return;
     }
+    if (formId === 'search-service-form') {
+      if (form.getAttribute('aria-busy') === 'true') return;
+      const forget = submitter instanceof HTMLButtonElement && submitter.value === 'forget';
+      const choice = d.get('choice');
+      const key = choice === 'brave' ? String(d.get('key') ?? '').trim() : '';
+      const target = core;
+      const buttons = form.querySelectorAll<HTMLButtonElement>('button');
+      form.setAttribute('aria-busy','true');
+      buttons.forEach(button => button.disabled = true);
+      try {
+        await api('web-search', forget ? {forget:true} : {choice, key}, target);
+        form.querySelector<HTMLInputElement>('[name=key]')!.value = '';
+        if (core === target && modal.open && form.isConnected) await settings('webSearchTool');
+        toast(t('saved'));
+      } finally {
+        form.removeAttribute('aria-busy');
+        buttons.forEach(button => button.disabled = false);
+      }
+      return;
+    }
     if (formId === 'general-form') {
       const cloudPatch = d.has('activeCloudId') ? { activeCloudId: d.get('activeCloudId') } : {};
       const trim = d.has('trim');
@@ -319,7 +341,7 @@ export function createPreferenceFeatures({
       form.setAttribute('aria-busy', 'true');
       buttons.forEach(button => button.disabled = true);
       try {
-        await saveRuntimeSettings(d, submitter instanceof HTMLButtonElement && submitter.value === 'reset');
+        await saveRuntimeSettings(form, submitter instanceof HTMLButtonElement && submitter.value === 'reset');
         await load();
         if (form.isConnected && modal.open) paintSettings();
         toast(t('saved'));

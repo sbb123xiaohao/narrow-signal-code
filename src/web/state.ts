@@ -7,7 +7,6 @@ interface WorkspaceReader {
   view(): SessionView | undefined;
   mode(): Mode;
   skillIds(): readonly string[];
-  pluginIds(): readonly string[];
   mountShortcutSettings(content: HTMLElement): () => void;
   mountPermissionSettings(content: HTMLElement): () => void;
   mountChatGptPlan(content: HTMLElement): () => void;

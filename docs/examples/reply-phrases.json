@@ -1,0 +1,27 @@
+{
+  "format": "nuvora-plugin-v1",
+  "id": "quiet-replies",
+  "name": "窗边的灵感",
+  "description": "等待回复时，换一组短句。",
+  "version": "1.0.0",
+  "modes": [
+    "chat",
+    "plan",
+    "build"
+  ],
+  "tools": [],
+  "customization": {
+    "api": 1,
+    "permission": "ui.customization",
+    "components": {
+      "generation": {
+        "phrases": [
+          "正在整理思绪",
+          "给想法一点时间",
+          "有了点眉目",
+          "等灵感敲门"
+        ]
+      }
+    }
+  }
+}
